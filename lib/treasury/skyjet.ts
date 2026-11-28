@@ -8,19 +8,38 @@ import { TreasuryError } from './transactions';
 type Bet = {bet_id:string;player_id:string;slot:number;round_id:string;flight_start:number;crash_at:number;crash:number;cap_payout:string;auto_target:number|null;stake:string;status:string};
 type Action = {kind:'place';slot:number;amount:number;autoTarget:number|null;expectedRoundId?:number} | {kind:'cancel'|'cash';slot:number};
 async function openBets(tx:PoolClient,playerId?:string){return (await tx.query<Bet>(`SELECT b.*,w.stake FROM demo_skyjet_bets b JOIN demo_wagers w ON w.bet_id=b.bet_id WHERE b.status='open' ${playerId?'AND b.player_id=$1':''} ORDER BY b.created_at`,playerId?[playerId]:[])).rows;}
-// Resolve caps, auto cashouts and crashes for every player, even disconnected ones.
-// Called under the shared treasury lock before any account operation.
-async function settleDue(tx:PoolClient,now:number){
- // Fetch only bets whose crash or automatic settlement could already be due.
- // A small tolerance avoids excluding a boundary because of SQL float rounding;
- // the exact checks below remain authoritative before any payout is made.
- const due=await tx.query<Bet>(`SELECT b.*,w.stake FROM demo_skyjet_bets b
+// Current player is locked by the transaction wrapper. Claim their due bets
+// first, so an automatic payout always takes precedence over a manual action.
+// Other disconnected players are settled opportunistically, in small batches.
+async function settleDue(tx:PoolClient,now:number,playerId:string){
+ const query=`SELECT b.*,w.stake FROM demo_skyjet_bets b
   JOIN demo_wagers w ON w.bet_id=b.bet_id
   WHERE b.status='open' AND (
    b.crash_at <= $1 OR
    (b.auto_target > 0 AND b.flight_start + ln(b.auto_target) / .00006 <= $1 + 5) OR
    (b.cap_payout > 0 AND b.flight_start + ln(b.cap_payout::double precision / w.stake::double precision) / .00006 <= $1 + 5)
-  ) ORDER BY b.created_at`,[now]);
+  )`;
+ // Never skip the current player's bets: their automatic settlement must be
+ // applied before a cash-out, cancellation, balance read or next wager.
+ // One database round trip; the dependency forces the player's own row locks
+ // to be acquired before opportunistically claiming unrelated rows.
+ const claimed=await tx.query<Bet & {is_own:boolean}>(`WITH own AS MATERIALIZED (
+  ${query} AND b.player_id=$2 ORDER BY b.created_at FOR UPDATE OF b
+ ), others AS MATERIALIZED (
+  ${query} AND b.player_id<>$2 AND (SELECT count(*) FROM own)>=0
+  ORDER BY b.created_at LIMIT 32 FOR UPDATE OF b SKIP LOCKED
+ ) SELECT own.*,true AS is_own FROM own UNION ALL SELECT others.*,false AS is_own FROM others`,[now,playerId]);
+ const own=claimed.rows.filter(b=>b.is_own),others=claimed.rows.filter(b=>!b.is_own);
+ // Never wait for another player's wallet: holding two player locks in opposite
+ // order would deadlock. Row locks and try-locks prevent duplicate settlement.
+ let available:Bet[]=[];
+ if(others.length){
+  const ids=[...new Set(others.map(b=>b.player_id))].sort();
+  const locks=await tx.query<{player_id:string;locked:boolean}>(`SELECT player_id,pg_try_advisory_xact_lock(hashtextextended(player_id::text,80283719)) AS locked FROM unnest($1::uuid[]) AS player_id`,[ids]);
+  const acquired=new Set(locks.rows.filter(row=>row.locked).map(row=>row.player_id));
+  available=others.filter(b=>acquired.has(b.player_id));
+ }
+ const due={rows:[...own,...available]};
  const settlements:{betId:string;playerId:string;operationId:string;payout:string}[]=[];
  for(const b of due.rows){
   const stake=Number(b.stake),cap=Number(b.cap_payout),capMultiplier=cap>0?cap/stake:Infinity;
@@ -34,7 +53,7 @@ async function settleDue(tx:PoolClient,now:number){
  }
  if(!settlements.length)return;
  // One set-based operation replaces many database round trips while retaining
- // the legacy shared lock and one ledger entry per bet. The running balance is
+ // player and bet locks with one ledger entry per bet. The running balance is
  // computed in deterministic input order when a player has multiple payouts.
  const result=await tx.query<{wagers:string;wallets:string;bets:string;events:string}>(`
   WITH items AS MATERIALIZED (
@@ -73,11 +92,11 @@ async function snapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRo
  const results=settled.rows.map(r=>({slot:r.slot,roundId:round!.id,type:Number(r.payout)>0?'won':'lost',amount:Number(Number(r.payout)>0?r.payout:r.stake)/100}));
  return {balance:Number(wallet.rows[0].balance)/100,bets,usedRoundId:round?.id??null,usedSlots:used.rows.map(r=>r.slot),results};
 }
-export async function skySnapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound){await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now);return snapshot(tx,playerId,now,round);}
+export async function skySnapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound){await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId);return snapshot(tx,playerId,now,round);}
 export async function skyAction(tx:PoolClient,playerId:string,actionId:string,action:Action,round:SharedRound,now:number,next?:SharedRound){
  const prior=await tx.query<{request:Action;response:unknown}>('SELECT request,response FROM demo_skyjet_actions WHERE player_id=$1 AND action_id=$2',[playerId,actionId]);
  if(prior.rows[0]){const a=prior.rows[0].request;if(a.kind!==action.kind||a.slot!==action.slot||(a.kind==='place'&&action.kind==='place'&&(a.amount!==action.amount||a.autoTarget!==action.autoTarget||a.expectedRoundId!==action.expectedRoundId)))throw new TreasuryError('IDEMPOTENCY_CONFLICT');return prior.rows[0].response;}
- await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now);
+ await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId);
  if(!Number.isInteger(action.slot)||action.slot<0||action.slot>1)throw new TreasuryError('INVALID_SLOT');
  const bet=(await openBets(tx,playerId)).find(b=>b.slot===action.slot);
  if(action.kind==='place'){

@@ -65,9 +65,9 @@ export async function ensureScheduleReady() {
  await scheduleInitialization;
 }
 
-/** Read the schedule while holding the same lock as mode changes. Call inside a transaction. */
+/** Shared read lock conflicts with mode changes and older exclusive readers. */
 export async function readScheduleLocked(client: PoolClient) {
-  await client.query('SELECT pg_advisory_xact_lock($1)', [194851277]);
+  await client.query('SELECT pg_advisory_xact_lock_shared($1)', [194851277]);
   const rows = await client.query<{ effective_id: string; start_ms: number; mode: GameMode; crash_override: number | null }>('SELECT effective_id, start_ms, mode, crash_override FROM skyjet_mode_events ORDER BY effective_id');
   const events = rows.rows.map(row => ({ effectiveId:Number(row.effective_id), start:Number(row.start_ms), mode:row.mode, crashOverride:row.crash_override == null ? null : Number(row.crash_override) }));
   const now=Date.now();
