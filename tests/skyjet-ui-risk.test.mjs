@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { displayBetStatus } from '../lib/skyjetBetDisplay.ts';
+import { displayBetStatus, betActionColor } from '../lib/skyjetBetDisplay.ts';
 
 test('buttons follow the current flight phase without modifying server bets',()=>{
  const bet={status:'queued',roundId:7};
@@ -23,4 +23,11 @@ test('la couleur de la carte suit la phase affichée, même avant le prochain re
  assert.equal(displayBetStatus(pending,'WAITING',7),'queued');
  assert.equal(displayBetStatus(pending,'FLYING',7),'active');
  assert.equal(displayBetStatus(pending,'CRASHED',7),'settling');
+});
+
+test('la couleur correspond à la commande : règlement neutre, mise et encaissement verts',()=>{
+ assert.equal(betActionColor('empty'),'bet-green');
+ assert.equal(betActionColor('active'),'bet-green');
+ assert.equal(betActionColor('queued'),'bet-red');
+ assert.equal(betActionColor('settling'),'bet-neutral');
 });

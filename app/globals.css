@@ -229,3 +229,6 @@ html,body{overscroll-behavior-y:contain}
 .pull-refresh.is-refreshing svg{animation:pull-refresh-spin .7s linear infinite}
 @keyframes pull-refresh-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.pull-refresh.is-refreshing svg{animation-duration:1.5s}}
+
+/* A finished bet awaits server settlement; it is not a red cancel button. */
+.bet-panel .bet-neutral{background:linear-gradient(#51535d,#383a44);border-color:#858791;color:#fff}

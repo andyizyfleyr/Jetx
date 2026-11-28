@@ -6,3 +6,8 @@ export function displayBetStatus(bet:{status:'empty'|'queued'|'active';roundId?:
  if(phase==='WAITING')return bet.status==='queued'?'queued':'settling';
  return 'active';
 }
+
+/** Settling is not an available cancel action; never display it in red. */
+export function betActionColor(status:'empty'|'queued'|'active'|'settling') {
+ return status === 'queued' ? 'bet-red' : status === 'settling' ? 'bet-neutral' : 'bet-green';
+}
