@@ -7,7 +7,7 @@ import { TreasuryError } from './transactions';
 
 type State = { phase:'idle'|'playing'|'won'|'lost'; step:number; stake:number; multiplier:number; difficulty:Difficulty; oddsDifficulty?:Difficulty; free:boolean; freeAvailable:boolean; betId:string|null; history: {id:string; multiplier:number; bet:number; payout:number; won:boolean; free:boolean}[] };
 type Action = {kind:'start'; amount:number; difficulty:Difficulty; oddsDifficulty?:Difficulty; free:boolean} | {kind:'next'|'cash'};
-const initial: State = {phase:'idle',step:0,stake:0,multiplier:1,difficulty:'Medium',oddsDifficulty:'Easy',free:false,freeAvailable:true,betId:null,history:[]};
+const initial: State = {phase:'idle',step:0,stake:0,multiplier:1,difficulty:'Hard',oddsDifficulty:'Easy',free:false,freeAvailable:true,betId:null,history:[]};
 async function read(tx:PoolClient,playerId:string) {
  const {rows} = await tx.query<{state:State}>('SELECT state FROM demo_chicken_state WHERE player_id=$1 FOR UPDATE',[playerId]);
  return rows[0]?.state ? {...initial,...rows[0].state,oddsDifficulty:rows[0].state.oddsDifficulty ?? (rows[0].state.phase==='playing'?rows[0].state.difficulty:'Easy')} : initial;
@@ -24,7 +24,7 @@ export async function chickenAction(tx:PoolClient,playerId:string,actionId:strin
   if(action.free&&!state.freeAvailable) throw new TreasuryError('FREE_USED');
   const stake=action.free?500:action.amount,betId=randomUUID(),funded=action.free?BigInt(0):BigInt(stake*100);
   await openWager(tx,{playerId,game:'pilot-chicken',betId,operationId:actionId,stake:BigInt(stake*100),fundedStake:funded});
-  state={...state,phase:'playing',step:0,stake,multiplier:1,difficulty:'Medium',oddsDifficulty:'Easy',free:action.free,freeAvailable:action.free?false:state.freeAvailable,betId};
+  state={...state,phase:'playing',step:0,stake,multiplier:1,difficulty:'Hard',oddsDifficulty:'Easy',free:action.free,freeAvailable:action.free?false:state.freeAvailable,betId};
  } else {
   if(state.phase!=='playing'||!state.betId)throw new TreasuryError('NO_ACTIVE_GAME');
   const payoutAt=(m:number)=>Math.floor(state.stake*m)*100;
