@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Difficulty } from '@/lib/pilot-chicken/format';
 import type { Result } from './useGame';
+import { chickenEntryState } from '@/lib/pilot-chicken/entryState';
 type Phase='idle'|'playing'|'won'|'lost';
 type Remote={balance:number;difficulty:Difficulty;oddsDifficulty?:Difficulty;free:boolean;freeAvailable:boolean;phase:Phase;step:number;stake:number;multiplier:number;history:Result[]};
 type State=Remote & {amount:number;mode:'bet'|'free';message:string;event:number;busy:boolean;ready:boolean};
@@ -9,8 +10,8 @@ const initial:State={balance:0,amount:500,difficulty:'Medium',oddsDifficulty:'Ea
 export function useRemoteGame(enabled:boolean){
  const [game,setGame]=useState<State>(initial);const state=useRef(game);const busy=useRef(false);
  const update=useCallback((change:(g:State)=>State)=>{state.current=change(state.current);setGame(state.current);},[]);
- const snapshot=useCallback(async()=>{const r=await fetch('/api/pilot-chicken',{cache:'no-store'});if(r.status===401){window.location.href=window.location.origin+'/compte';throw Error('Compte requis.');}if(!r.ok)throw Error('Connexion au jeu indisponible.');const data:Remote=await r.json();update(g=>({...g,...data,mode:data.phase==='playing'?(data.free?'free':'bet'):g.mode,ready:true,message:'',event:g.event+1}));},[update]);
- useEffect(()=>{if(!enabled)return;let live=true;void snapshot().catch(()=>{if(live)update(g=>({...g,ready:false,message:'Connexion au jeu indisponible. Rechargez la page.'}));});return()=>{live=false;};},[enabled,snapshot,update]);
+ const snapshot=useCallback(async(resetFinished=false)=>{const r=await fetch('/api/pilot-chicken',{cache:'no-store'});if(r.status===401){window.location.href=window.location.origin+'/compte';throw Error('Compte requis.');}if(!r.ok)throw Error('Connexion au jeu indisponible.');const server:Remote=await r.json();const data=resetFinished?chickenEntryState(server):server;update(g=>({...g,...data,mode:data.phase==='playing'?(data.free?'free':'bet'):g.mode,ready:true,message:'',event:g.event+1}));},[update]);
+ useEffect(()=>{if(!enabled)return;let live=true;void snapshot(true).catch(()=>{if(live)update(g=>({...g,ready:false,message:'Connexion au jeu indisponible. Rechargez la page.'}));});return()=>{live=false;};},[enabled,snapshot,update]);
  const act=useCallback(async(kind:'start'|'next'|'cash')=>{
   if(busy.current||!state.current.ready)return;busy.current=true;update(g=>({...g,busy:true,message:''}));
   const g=state.current;const body=kind==='start'?{kind,id:crypto.randomUUID(),amount:g.amount,difficulty:g.difficulty,free:g.mode==='free'}:{kind,id:crypto.randomUUID()};
