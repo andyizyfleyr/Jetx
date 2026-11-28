@@ -1,15 +1,11 @@
 import 'server-only';
-import { Pool, type PoolClient } from 'pg';
+import type { PoolClient } from 'pg';
+import { databasePool } from './dbPool';
 import { randomInt } from 'node:crypto';
 import { getSharedSchedule, type GameMode, type ModeEvent } from './sharedRounds';
 
-let pool: Pool | undefined;
 let schemaReady = false;
-function getPool() {
-  if (!process.env.DATABASE_URL) return null;
-  pool ??= new Pool({ connectionString: process.env.DATABASE_URL, max: 3, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000 });
-  return pool;
-}
+const getPool = databasePool;
 async function withSchedule<T>(callback: (client: PoolClient, events: ModeEvent[], now: number) => Promise<T>): Promise<T> {
   const db = getPool();
   if (!db) throw new Error('DATABASE_NOT_CONFIGURED');

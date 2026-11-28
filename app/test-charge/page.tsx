@@ -5,7 +5,7 @@ import './style.css';
 
 type Metrics={count:number;bad:number;conflict:number;times:number[];serverTimes:number[];acquireTimes:number[];poolTimes:number[];rowTimes:number[];playerTimes:number[];scheduleTimes:number[];codes:Record<string,number>};
 type GameSelection='sky'|'chicken'|'both';
-type Stage={players:number;complete:boolean;game:GameSelection;sky:Metrics;chicken:Metrics};
+type Stage={players:number;created?:number;phase:'palier'|'préparation';complete:boolean;game:GameSelection;sky:Metrics;chicken:Metrics;detail?:string};
 type Player={token:string;game:'sky'|'chicken'};
 type Data={error?:string;serverTime?:number;rounds?:{id:number;start:number;end:number;flightStart:number;crashAt:number}[];bets?:unknown[];balance?:number;usedRoundId?:number;usedSlots?:number[];phase?:string;step?:number};
 const delay=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
@@ -16,23 +16,28 @@ const steps=[10,25,50,100,250,500,1000];
 export default function LoadTestPage(){
  const [auth,setAuth]=useState<'loading'|'allowed'|'denied'|'error'>('loading');
  const [game,setGame]=useState<GameSelection>('both');
- const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false);
+ const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false),[stopReason,setStopReason]=useState('');
  const stopRef=useRef(false),runRef=useRef<string|null>(null),abortRef=useRef<AbortController|null>(null);
  useEffect(()=>{let alive=true;fetch('/api/load-test',{cache:'no-store'}).then(r=>{if(alive)setAuth(r.ok?'allowed':r.status===401?'denied':'error');}).catch(()=>{if(alive)setAuth('error');});return()=>{alive=false;stopRef.current=true;abortRef.current?.abort();if(runRef.current)navigator.sendBeacon('/api/load-test',new Blob([JSON.stringify({kind:'stop',runId:runRef.current})],{type:'application/json'}));};},[]);
- async function control(body:Record<string,unknown>){const r=await fetch('/api/load-test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||'UNAVAILABLE');return data;}
+ async function control(body:Record<string,unknown>){
+  const controller=new AbortController();let timedOut=false;const timeout=window.setTimeout(()=>{timedOut=true;controller.abort();},12000);
+  let response:Response;try{response=await fetch('/api/load-test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});}catch{throw Error(timedOut?'délai dépassé (12 s)':'réseau');}finally{clearTimeout(timeout);}
+  let data:{error?:unknown;[key:string]:unknown};try{data=await response.json();}catch{throw Error(`HTTP ${response.status} : réponse invalide`);}
+  if(!response.ok){const code=typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?data.error:'';throw Error(code==='ACTIVE_RUN'?code:`HTTP ${response.status}${code?` ${code}`:''}`);}return data;
+ }
  async function reset(){try{await control({kind:'reset'});setActiveRun(false);setMessage('Ancien test arrêté. Tu peux en lancer un nouveau.');}catch{setMessage('Impossible d’arrêter l’ancien test.');}}
  async function run(){
-  if(running||!confirmed)return;setRunning(true);setMessage('');setResults([]);setActiveRun(false);stopRef.current=false;
+  if(running||!confirmed)return;setRunning(true);setMessage('');setStopReason('');setResults([]);setActiveRun(false);stopRef.current=false;
   const abort=new AbortController();abortRef.current=abort;let id:string|null=null,reason='',current:Stage|null=null;
   const players:Player[]=[],workers:Promise<void>[]=[],completed:Stage[]=[],recent:boolean[]=[];
   const halt=(why:string)=>{if(!stopRef.current){reason=why;stopRef.current=true;abort.abort();}};
   async function request(player:Player,body?:Record<string,unknown>){
-   const start=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort(),timeout=window.setTimeout(()=>ctrl.abort(),12000);
+   const start=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort();let timedOut=false;const timeout=window.setTimeout(()=>{timedOut=true;ctrl.abort();},12000);
    abort.signal.addEventListener('abort',onAbort,{once:true});if(abort.signal.aborted)ctrl.abort();
    let status=0,data:Data={},serverTime:number|undefined,acquireTime:number|undefined;const parts:Record<string,number>={};
    try{const response=await fetch(player.game==='sky'?'/api/skyjet':'/api/pilot-chicken',{method:body?'POST':'GET',headers:{'x-load-player':player.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ctrl.signal,referrerPolicy:'same-origin',cache:'no-store'});status=response.status;const timing=response.headers.get('server-timing')||'';const app=timing.match(/(?:^|,)\s*app;dur=([\d.]+)/),acquisition=timing.match(/(?:^|,)\s*acquisition;dur=([\d.]+)/);if(app)serverTime=Number(app[1]);if(acquisition)acquireTime=Number(acquisition[1]);for(const name of ['pool','commun','joueur','calendrier']){const m=timing.match(new RegExp(`(?:^|,)\\s*${name};dur=([\\d.]+)`));if(m)parts[name]=Number(m[1]);}data=await response.json();}catch{}finally{clearTimeout(timeout);abort.signal.removeEventListener('abort',onAbort);}
    if(!stopRef.current){
-    const bad=status===0||status===429||status>=500||(status>=400&&status!==409),code=status===409?`409 ${typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?data.error:''}`:String(status||'réseau');
+    const bad=status===0||status===429||status>=500||(status>=400&&status!==409),code=status?`${status}${status!==200&&typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?` ${data.error}`:''}`:timedOut?'délai dépassé (12 s)':'réseau';
     if(current){const metric=player.game==='sky'?current.sky:current.chicken;metric.count++;if(bad)metric.bad++;if(status===409)metric.conflict++;metric.times.push(performance.now()-start);if(serverTime!==undefined)metric.serverTimes.push(serverTime);if(acquireTime!==undefined)metric.acquireTimes.push(acquireTime);if(parts.pool!==undefined)metric.poolTimes.push(parts.pool);if(parts.commun!==undefined)metric.rowTimes.push(parts.commun);if(parts.joueur!==undefined)metric.playerTimes.push(parts.joueur);if(parts.calendrier!==undefined)metric.scheduleTimes.push(parts.calendrier);metric.codes[code]=(metric.codes[code]||0)+1;}
     recent.push(bad);if(recent.length>50)recent.shift();
     if(status===401)halt('Session expirée ou accès refusé.');else if(recent.length>=20&&recent.filter(Boolean).length/recent.length>=.10)halt('Arrêt automatique : trop d’erreurs ou délais dépassés.');
@@ -56,35 +61,38 @@ export default function LoadTestPage(){
    }
   }
   try{
-   const started=await control({kind:'start'});id=started.runId;runRef.current=id;
+   const started=await control({kind:'start'});if(typeof started.runId!=='string')throw Error('réponse invalide');id=started.runId;runRef.current=id;
    if(stopRef.current)return;
    for(const target of steps.filter(x=>x<=max)){
+    recent.length=0;current={players:target,created:players.length,phase:'préparation',complete:false,game,sky:empty(),chicken:empty()};
     setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
     while(players.length<target&&!stopRef.current){
      const data=await control({kind:'add',runId:id,count:Math.min(25,target-players.length)});
-     if(!Array.isArray(data.tokens))throw Error('INVALID_RESPONSE');
+     if(!Array.isArray(data.tokens)||data.tokens.length!==Math.min(25,target-players.length)||data.tokens.some(token=>typeof token!=='string'))throw Error('réponse invalide');
+     if(stopRef.current)break;
      for(const token of data.tokens){const p:Player={token,game:game==='both'?(players.length%2?'chicken':'sky'):game};players.push(p);workers.push(worker(p));}
-     setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
+     current.created=players.length;setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
     }
     if(stopRef.current)break;
-    recent.length=0;current={players:target,complete:false,game,sky:empty(),chicken:empty()};
+    recent.length=0;current={players:target,phase:'palier',complete:false,game,sky:empty(),chicken:empty()};
     const until=Date.now()+seconds*1000;
     while(!stopRef.current&&Date.now()<until){setLive(`${target} joueurs simulés • ${Math.ceil((until-Date.now())/1000)} s restantes`);await delay(500);}
     current.complete=!stopRef.current;completed.push(current);setResults([...completed]);current=null;
     if(stopRef.current)break;
    }
    if(!stopRef.current)reason='Test terminé.';
-  }catch(e){const code=e instanceof Error?e.message:'UNAVAILABLE';if(code==='ACTIVE_RUN'){setActiveRun(true);reason='Un test est déjà actif ou n’a pas été arrêté après fermeture.';}else if(!stopRef.current)reason='Impossible de poursuivre le test. Vérifie ta connexion et réessaie.';}
+  }catch(e){const code=e instanceof Error?e.message:'indisponible';if(code==='ACTIVE_RUN'){setActiveRun(true);reason='Un test est déjà actif ou n’a pas été arrêté après fermeture.';}else if(!stopRef.current){reason=`Impossible de poursuivre le test : ${code}.`;if(current)current.detail=`Création des sessions : ${code}`;}}
   finally{
    stopRef.current=true;abort.abort();await Promise.allSettled(workers);
+   if(current){completed.push(current);setResults([...completed]);current=null;}
    if(id){try{await control({kind:'stop',runId:id});}catch{reason+=' Les sessions expireront automatiquement après 30 minutes.';}}
-   runRef.current=null;abortRef.current=null;setRunning(false);setLive('');setMessage(reason||'Test arrêté.');
+   runRef.current=null;abortRef.current=null;setRunning(false);setLive('');setStopReason(reason||'Test arrêté.');setMessage(reason||'Test arrêté.');
   }
  }
  function stop(){stopRef.current=true;abortRef.current?.abort();setMessage('Arrêt en cours…');}
  async function share(){
   const summary=(name:string,m:Metrics,calendar:boolean)=>`${name} ${m.count} requêtes, p95 ${p95(m)}, serveur p95 ${percentile(m.serverTimes)}, acquisition p95 ${percentile(m.acquireTimes)}, connexion ${percentile(m.poolTimes)}, verrou commun ${percentile(m.rowTimes)}, joueur ${percentile(m.playerTimes)}${calendar?`, calendrier ${percentile(m.scheduleTimes)}`:''}, erreurs ${m.bad}, refus ${m.conflict}${Object.entries(m.codes).filter(([c])=>c!=='200').map(([c,n])=>`, ${c} : ${n}`).join('')}`;
-  const text=results.map(r=>`${r.players} joueurs${r.complete?'':' (interrompu)'} : ${[r.game!=='chicken'?summary('SkyJet',r.sky,true):'',r.game!=='sky'?summary('Chicken',r.chicken,false):''].filter(Boolean).join(' ; ')}`).join('\n');
+  const text=results.map(r=>`${r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`}${r.complete?'':' (interrompu)'}${r.detail?` — ${r.detail}`:''} : ${[r.game!=='chicken'?summary('SkyJet',r.sky,true):'',r.game!=='sky'?summary('Chicken',r.chicken,false):''].filter(Boolean).join(' ; ')}`).join('\n')+(stopReason?`\n${stopReason}`:'');
   try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}
  }
  return <main className="load-page"><header><Link href="/">← Retour</Link><span>SKYJET · PILOT CHICKEN</span><h1>Test de charge</h1></header>
@@ -98,7 +106,7 @@ export default function LoadTestPage(){
  {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>Lancer progressivement</button>}
  {activeRun&&<button className="load-secondary" onClick={()=>void reset()}>Arrêter l’ancien test</button>}
  <p role="status" className="load-status">{live||message}</p></section>
- {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.players} joueurs {r.complete?'':'· interrompu'}</h3>
+ {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`} {r.complete?'':'· interrompu'}</h3>{r.detail&&<p>{r.detail}</p>}
  {r.game!=='chicken'&&<><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.sky.serverTimes)} · accès base/verrous : {percentile(r.sky.acquireTimes)}</p><small>Connexion : {percentile(r.sky.poolTimes)} · verrou commun : {percentile(r.sky.rowTimes)} · joueur : {percentile(r.sky.playerTimes)} · calendrier : {percentile(r.sky.scheduleTimes)}</small>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
  {r.game!=='sky'&&<><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.chicken.serverTimes)} · accès base/verrous : {percentile(r.chicken.acquireTimes)}</p><small>Connexion : {percentile(r.chicken.poolTimes)} · verrou commun : {percentile(r.chicken.rowTimes)} · joueur : {percentile(r.chicken.playerTimes)}</small>{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
  </article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le délai total inclut la connexion du téléphone. Les détails sont des p95 séparés et comprennent aussi le temps des requêtes vers la base : ils ne s’additionnent pas. « Calendrier » inclut sa lecture et son verrou. Le test ne vérifie pas directement les soldes ni la fluidité graphique.</p></section>}

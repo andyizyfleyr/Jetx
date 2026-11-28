@@ -1,17 +1,14 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { NextResponse, type NextRequest } from 'next/server';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
+import { databasePool } from '@/lib/dbPool';
 import { ensureDemoSchema } from '@/lib/treasury/schema';
 import { withTreasuryTransaction } from '@/lib/treasury/transactions';
 
 const scrypt = promisify(scryptCallback);
 const cookieName = 'chicken_session';
-let pool: Pool | undefined;
-const db = () => {
- if (!process.env.DATABASE_URL) throw new Error('Database unavailable');
- return pool ??= new Pool({ connectionString: process.env.DATABASE_URL, max: 3, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000 });
-};
+const db = () => {const pool=databasePool();if(!pool)throw new Error('Database unavailable');return pool;};
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 const validToken = (value?:string) => value && /^[a-f0-9]{64}$/.test(value) ? value : undefined;
 const originOK = (req:NextRequest) => { try { return new URL(req.headers.get('origin') || req.headers.get('referer') || '').host === (req.headers.get('x-forwarded-host') || req.headers.get('host')); } catch { return false; } };

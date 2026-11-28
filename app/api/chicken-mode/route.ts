@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import { Pool } from 'pg';
+import { databasePool } from '@/lib/dbPool';
 import { ensureDemoSchema } from '@/lib/treasury/schema';
 import { withTreasuryTransaction, TreasuryError } from '@/lib/treasury/transactions';
 import { difficulties, type Difficulty } from '@/lib/pilot-chicken/format';
 
-let pool:Pool|undefined;
-function database(){if(!process.env.DATABASE_URL)throw new TreasuryError('UNAVAILABLE');return pool??=new Pool({connectionString:process.env.DATABASE_URL,max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});}
+function database(){const pool=databasePool();if(!pool)throw new TreasuryError('UNAVAILABLE');return pool;}
 function originOK(request:NextRequest){try{return new URL(request.headers.get('origin')||request.headers.get('referer')||'').host===(request.headers.get('x-forwarded-host')||request.headers.get('host'));}catch{return false;}}
 function failure(e:unknown){if(e instanceof TreasuryError && e.code==='AUTH_REQUIRED')return NextResponse.json({error:'AUTH_REQUIRED'},{status:401});if(e instanceof TreasuryError && e.code==='INVALID_MODE')return NextResponse.json({error:'INVALID_MODE'},{status:400});return NextResponse.json({error:'UNAVAILABLE'},{status:503});}
 async function access(request:NextRequest, difficulty?:Difficulty){

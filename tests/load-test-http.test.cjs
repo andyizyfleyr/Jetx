@@ -15,9 +15,10 @@ test('load sessions require the authorised account and stop safely',{skip:!proce
   assert.equal((await call('/api/load-test')).status,401);assert.equal((await call('/api/load-test',{cookie:otherCookie})).status,401);
   assert.equal((await call('/api/load-test',{cookie:ownerCookie,body:{kind:'start'},origin:'https://attacker.example'})).status,403);
   const original=await call('/api/pilot-chicken',{cookie:ownerCookie});assert.equal(original.status,200);
-  const started=await call('/api/load-test',{cookie:ownerCookie,body:{kind:'start'}});assert.equal(started.status,200);const runId=started.data.runId;
+  const starts=await Promise.all(Array.from({length:2},()=>call('/api/load-test',{cookie:ownerCookie,body:{kind:'start'}})));assert.deepEqual(starts.map(x=>x.status).sort(),[200,409]);const started=starts.find(x=>x.status===200);const runId=started.data.runId;
   assert.equal((await call('/api/load-test',{cookie:ownerCookie,body:{kind:'start'}})).status,409);
-  const added=await call('/api/load-test',{cookie:ownerCookie,body:{kind:'add',runId,count:2}});assert.equal(added.status,200);assert.equal(added.data.tokens.length,2);const synthetic=added.data.tokens[0];
+  const held=await db.connect();let added;try{await held.query('BEGIN');await held.query('SELECT id FROM demo_treasury WHERE id=1 FOR KEY SHARE');await held.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text,80283719))',[other]);added=await Promise.race([call('/api/load-test',{cookie:ownerCookie,body:{kind:'add',runId,count:2}}),new Promise((_,reject)=>setTimeout(()=>reject(Error('session creation blocked by another player')),2500))]);}finally{await held.query('ROLLBACK');held.release();}
+  assert.equal(added.status,200);assert.equal(added.data.tokens.length,2);const synthetic=added.data.tokens[0];
   assert.equal((await call('/api/pilot-chicken',{cookie:otherCookie,synthetic})).status,401);
   assert.equal((await call('/api/pilot-chicken',{cookie:ownerCookie,synthetic,origin:'https://attacker.example'})).status,401);
   assert.equal((await call('/api/pilot-chicken',{cookie:ownerCookie,synthetic:'a'.repeat(64)})).status,401);
