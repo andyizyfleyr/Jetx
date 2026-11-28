@@ -17,3 +17,10 @@ test('future bets stay cancellable during flight and after crash',()=>{
  assert.equal(displayBetStatus(next,'WAITING',8),'queued');
  assert.equal(displayBetStatus(next,'FLYING',8),'active');
 });
+
+test('la couleur de la carte suit la phase affichée, même avant le prochain relevé serveur',()=>{
+ const pending={status:'queued',roundId:7};
+ assert.equal(displayBetStatus(pending,'WAITING',7),'queued');
+ assert.equal(displayBetStatus(pending,'FLYING',7),'active');
+ assert.equal(displayBetStatus(pending,'CRASHED',7),'settling');
+});
