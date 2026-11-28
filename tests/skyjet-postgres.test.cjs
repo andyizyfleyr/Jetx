@@ -17,6 +17,19 @@ test('SkyJet accepts and pays without house limits and preserves next round bets
   const tx=fn=>withTreasuryTransaction(pool,fn);
   await pool.query('UPDATE demo_treasury SET equity=0 WHERE id=1');
   const now=Date.now(),round={id:42,start:now,flightStart:now+5000,crashAt:now+30000,end:now+33000,crash:4,mode:'normal'},player=randomUUID();
+  // A manually placed bet remains cashable in flight and reports the real payout.
+  const manual=randomUUID();
+  const queuedManual=await tx(t=>skyAction(t,manual,randomUUID(),{kind:'place',slot:0,amount:20000,autoTarget:null,expectedRoundId:42},round,now));
+  assert.equal(queuedManual.bets[0].status,'queued');
+  const activeManual=await tx(t=>skySnapshot(t,manual,now+6000,round));
+  assert.equal(activeManual.bets[0].status,'active');
+  const cashId=randomUUID();
+  const cashed=await tx(t=>skyAction(t,manual,cashId,{kind:'cash',slot:0},round,now+6000));
+  assert.equal(cashed.bets.length,0);assert.deepEqual(cashed.usedSlots,[0]);
+  assert.deepEqual(cashed.results,[{slot:0,roundId:42,type:'won',amount:212.36}]);
+  assert.equal(cashed.balance,30012.36);
+  const repeat=await tx(t=>skyAction(t,manual,cashId,{kind:'cash',slot:0},round,now+6000));assert.equal(repeat.balance,cashed.balance);
+  assert.deepEqual((await tx(t=>skySnapshot(t,manual,now+6500,round))).results,cashed.results);
   const placed=await tx(t=>skyAction(t,player,randomUUID(),{kind:'place',slot:0,amount:20000,autoTarget:1.1},round,now));assert.equal(placed.balance,29800);
   const reserved=await pool.query('SELECT 1 FROM demo_risk_reservations WHERE player_id=$1',[player]);assert.equal(reserved.rows.length,0);
   const settled=await tx(t=>skySnapshot(t,player,now+7000));assert.equal(settled.bets.length,0);assert.equal(settled.balance,30020);
