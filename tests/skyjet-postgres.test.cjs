@@ -22,6 +22,9 @@ test('SkyJet accepts and pays without house limits and preserves next round bets
   const settled=await tx(t=>skySnapshot(t,player,now+7000));assert.equal(settled.bets.length,0);assert.equal(settled.balance,30020);
   // A free slot may reserve and cancel a next-round bet during the current flight.
   const next={id:43,start:now+33000,flightStart:now+38000,crashAt:now+60000,end:now+63000,crash:4,mode:'normal'};
+  // A click intended for the current round must not silently move to the next one.
+  await assert.rejects(tx(t=>skyAction(t,player,randomUUID(),{kind:'place',slot:1,amount:20000,autoTarget:null,expectedRoundId:42},round,now+7000,next)),/INVALID_ROUND/);
+  assert.equal((await tx(t=>skySnapshot(t,player,now+7000,round))).balance,30020);
   const future=await tx(t=>skyAction(t,player,randomUUID(),{kind:'place',slot:1,amount:20000,autoTarget:1.1},round,now+7000,next));
   assert.equal(future.bets[0].roundId,43);assert.equal(future.bets[0].status,'queued');assert.deepEqual(future.usedSlots,[0]);assert.equal(future.balance,29820);
   await assert.rejects(tx(t=>skyAction(t,player,randomUUID(),{kind:'place',slot:0,amount:20000,autoTarget:1.1},round,now+7000,next)),/GAME_IN_PROGRESS/);

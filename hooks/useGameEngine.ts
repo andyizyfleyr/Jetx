@@ -10,7 +10,7 @@ const MAX_CLOCK_AGE = 20000;
 /** Interpolate against server UTC, never against the player's wall clock. */
 export function useGameEngine() {
   useEffect(() => {
-    let frame = 0, stopped = false, inflight = false, needsSync = true, serverAnchor = 0, perfAnchor = 0;
+    let frame = 0, stopped = false, inflight = false, refreshQueued = false, visibilityVersion = 0, needsSync = true, serverAnchor = 0, perfAnchor = 0;
     let rounds: SharedRound[] = [];
     let snapshotRoundId: number | undefined;
     let refresh: () => Promise<void> = async () => {};
@@ -61,8 +61,10 @@ export function useGameEngine() {
     };
     useGame.setState({ syncReady: false, syncNow });
     refresh = async () => {
-      if (inflight || stopped) return;
+      if (stopped) return;
+      if (inflight) { refreshQueued = true; return; }
       inflight = true;
+      const requestVersion = visibilityVersion;
       try {
         // These independent requests run together. Clock latency is measured
         // from the clock request alone, not from the wallet request before it.
@@ -74,15 +76,24 @@ export function useGameEngine() {
         serverReady=await sky;
         if(!serverReady)useGame.setState({syncReady:false});
         if (!response.ok) throw new Error('Clock request failed');
-        if (stopped || !Number.isFinite(data.serverTime) || !Array.isArray(data.rounds) || !data.rounds.length) return;
+        if (stopped || requestVersion !== visibilityVersion || !Number.isFinite(data.serverTime) || !Array.isArray(data.rounds) || !data.rounds.length) return;
         if (document.visibilityState !== 'visible') return;
         const authoritativeRound = data.rounds.find(r => r.start <= data.serverTime && data.serverTime < r.end);
         if (!authoritativeRound) return;
         rounds = data.rounds; snapshotRoundId = authoritativeRound.id; serverAnchor = data.serverTime + (after - before) / 2; perfAnchor = after; needsSync = false;
         useGame.setState({ ping: Math.round(after - before) });
         syncNow();
-      } catch { /* The previous clock remains valid for a short grace period. */ }
-      finally { inflight = false; }
+      } catch {
+        // A failed clock request must not leave controls enabled on stale data.
+        serverReady = false;
+        if (!stopped) useGame.setState({ syncReady: false });
+      } finally {
+        inflight = false;
+        if (refreshQueued && !stopped && document.visibilityState === 'visible') {
+          refreshQueued = false;
+          void refresh();
+        }
+      }
     };
     const unlock = () => { unlockAudio(); setAudioEnabled(useGame.getState().sound); };
     // Try immediately when the browser permits autoplay; gestures remain the fallback.
@@ -90,7 +101,7 @@ export function useGameEngine() {
     window.addEventListener('pointerdown', unlock, true);
     window.addEventListener('keydown', unlock, true);
     const unsubscribeSound = useGame.subscribe((state, previous) => { if (state.sound !== previous.sound) { if (state.sound) unlockAudio(); setAudioEnabled(state.sound); } });
-    const onVisibility = () => { stopEngine(); needsSync = true; useGame.setState({ syncReady: false }); if (document.visibilityState === 'visible') void refresh(); };
+    const onVisibility = () => { visibilityVersion++; stopEngine(); needsSync = true; useGame.setState({ syncReady: false }); if (document.visibilityState === 'visible') void refresh(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onVisibility);
     void refresh();
