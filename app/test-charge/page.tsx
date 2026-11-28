@@ -4,7 +4,8 @@ import Link from 'next/link';
 import './style.css';
 
 type Metrics={count:number;bad:number;conflict:number;times:number[];serverTimes:number[];acquireTimes:number[];poolTimes:number[];rowTimes:number[];playerTimes:number[];scheduleTimes:number[];codes:Record<string,number>};
-type Stage={players:number;complete:boolean;sky:Metrics;chicken:Metrics};
+type GameSelection='sky'|'chicken'|'both';
+type Stage={players:number;complete:boolean;game:GameSelection;sky:Metrics;chicken:Metrics};
 type Player={token:string;game:'sky'|'chicken'};
 type Data={error?:string;serverTime?:number;rounds?:{id:number;start:number;end:number;flightStart:number;crashAt:number}[];bets?:unknown[];balance?:number;usedRoundId?:number;usedSlots?:number[];phase?:string;step?:number};
 const delay=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
@@ -14,6 +15,7 @@ const p95=(m:Metrics)=>percentile(m.times);
 const steps=[10,25,50,100,250,500,1000];
 export default function LoadTestPage(){
  const [auth,setAuth]=useState<'loading'|'allowed'|'denied'|'error'>('loading');
+ const [game,setGame]=useState<GameSelection>('both');
  const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false);
  const stopRef=useRef(false),runRef=useRef<string|null>(null),abortRef=useRef<AbortController|null>(null);
  useEffect(()=>{let alive=true;fetch('/api/load-test',{cache:'no-store'}).then(r=>{if(alive)setAuth(r.ok?'allowed':r.status===401?'denied':'error');}).catch(()=>{if(alive)setAuth('error');});return()=>{alive=false;stopRef.current=true;abortRef.current?.abort();if(runRef.current)navigator.sendBeacon('/api/load-test',new Blob([JSON.stringify({kind:'stop',runId:runRef.current})],{type:'application/json'}));};},[]);
@@ -61,11 +63,11 @@ export default function LoadTestPage(){
     while(players.length<target&&!stopRef.current){
      const data=await control({kind:'add',runId:id,count:Math.min(25,target-players.length)});
      if(!Array.isArray(data.tokens))throw Error('INVALID_RESPONSE');
-     for(const token of data.tokens){const p:Player={token,game:players.length%2?'chicken':'sky'};players.push(p);workers.push(worker(p));}
+     for(const token of data.tokens){const p:Player={token,game:game==='both'?(players.length%2?'chicken':'sky'):game};players.push(p);workers.push(worker(p));}
      setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
     }
     if(stopRef.current)break;
-    recent.length=0;current={players:target,complete:false,sky:empty(),chicken:empty()};
+    recent.length=0;current={players:target,complete:false,game,sky:empty(),chicken:empty()};
     const until=Date.now()+seconds*1000;
     while(!stopRef.current&&Date.now()<until){setLive(`${target} joueurs simulés • ${Math.ceil((until-Date.now())/1000)} s restantes`);await delay(500);}
     current.complete=!stopRef.current;completed.push(current);setResults([...completed]);current=null;
@@ -80,16 +82,25 @@ export default function LoadTestPage(){
   }
  }
  function stop(){stopRef.current=true;abortRef.current?.abort();setMessage('Arrêt en cours…');}
- async function share(){const text=results.map(r=>`${r.players} joueurs : SkyJet ${r.sky.count} requêtes, p95 ${p95(r.sky)}, serveur p95 ${percentile(r.sky.serverTimes)}, acquisition p95 ${percentile(r.sky.acquireTimes)}, connexion ${percentile(r.sky.poolTimes)}, verrou commun ${percentile(r.sky.rowTimes)}, joueur ${percentile(r.sky.playerTimes)}, calendrier ${percentile(r.sky.scheduleTimes)}, erreurs ${r.sky.bad}, refus ${r.sky.conflict} ; Chicken ${r.chicken.count} requêtes, p95 ${p95(r.chicken)}, serveur p95 ${percentile(r.chicken.serverTimes)}, acquisition p95 ${percentile(r.chicken.acquireTimes)}, connexion ${percentile(r.chicken.poolTimes)}, verrou commun ${percentile(r.chicken.rowTimes)}, joueur ${percentile(r.chicken.playerTimes)}, erreurs ${r.chicken.bad}, refus ${r.chicken.conflict}${r.complete?'':' (interrompu)'}`).join('\n');try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}}
+ async function share(){
+  const summary=(name:string,m:Metrics,calendar:boolean)=>`${name} ${m.count} requêtes, p95 ${p95(m)}, serveur p95 ${percentile(m.serverTimes)}, acquisition p95 ${percentile(m.acquireTimes)}, connexion ${percentile(m.poolTimes)}, verrou commun ${percentile(m.rowTimes)}, joueur ${percentile(m.playerTimes)}${calendar?`, calendrier ${percentile(m.scheduleTimes)}`:''}, erreurs ${m.bad}, refus ${m.conflict}${Object.entries(m.codes).filter(([c])=>c!=='200').map(([c,n])=>`, ${c} : ${n}`).join('')}`;
+  const text=results.map(r=>`${r.players} joueurs${r.complete?'':' (interrompu)'} : ${[r.game!=='chicken'?summary('SkyJet',r.sky,true):'',r.game!=='sky'?summary('Chicken',r.chicken,false):''].filter(Boolean).join(' ; ')}`).join('\n');
+  try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}
+ }
  return <main className="load-page"><header><Link href="/">← Retour</Link><span>SKYJET · PILOT CHICKEN</span><h1>Test de charge</h1></header>
  {auth==='loading'?<p>Vérification du compte…</p>:auth==='error'?<section><p>Le service est indisponible. Réessaie plus tard.</p></section>:auth==='denied'?<section><p>Cette page est réservée au compte autorisé. Connecte-toi avec <strong>andyizyfleur</strong>.</p><Link className="load-link" href="/compte">Ouvrir mon compte</Link></section>:<>
  <section><p className="load-warning"><strong>Attention :</strong> ce test utilise les vrais serveurs et peut ralentir les joueurs ou augmenter la consommation Vercel/Neon. Les données des parties simulées restent en base.</p><p>Garde cette page ouverte pendant le test. Les joueurs sont simulés par ton téléphone, pas par 1 000 navigateurs indépendants.</p>
+ <label>Jeu à tester<select value={game} disabled={running} onChange={e=>setGame(e.target.value as GameSelection)}><option value="sky">Avion (SkyJet)</option><option value="chicken">Pilot Chicken</option><option value="both">Les deux jeux</option></select></label>
+ <p>Le nombre choisi est le total des joueurs simulés. Pour les deux jeux, ils sont répartis entre SkyJet et Chicken.</p>
  <label>Nombre maximal de joueurs<select value={max} disabled={running} onChange={e=>setMax(Number(e.target.value))}>{steps.map(n=><option key={n} value={n}>{n} joueurs</option>)}</select></label>
  <label>Durée par palier<select value={seconds} disabled={running} onChange={e=>setSeconds(Number(e.target.value))}><option value={30}>30 secondes</option><option value={60}>1 minute</option><option value={120}>2 minutes</option></select></label>
  <label className="load-check"><input type="checkbox" checked={confirmed} disabled={running} onChange={e=>setConfirmed(e.target.checked)}/>Je comprends les risques et je veux lancer le test sur le site.</label>
  {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>Lancer progressivement</button>}
  {activeRun&&<button className="load-secondary" onClick={()=>void reset()}>Arrêter l’ancien test</button>}
  <p role="status" className="load-status">{live||message}</p></section>
- {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.players} joueurs {r.complete?'':'· interrompu'}</h3><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.sky.serverTimes)} · accès base/verrous : {percentile(r.sky.acquireTimes)}</p><small>Connexion : {percentile(r.sky.poolTimes)} · verrou commun : {percentile(r.sky.rowTimes)} · joueur : {percentile(r.sky.playerTimes)} · calendrier : {percentile(r.sky.scheduleTimes)}</small><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.chicken.serverTimes)} · accès base/verrous : {percentile(r.chicken.acquireTimes)}</p><small>Connexion : {percentile(r.chicken.poolTimes)} · verrou commun : {percentile(r.chicken.rowTimes)} · joueur : {percentile(r.chicken.playerTimes)}</small>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le délai total inclut la connexion du téléphone. Les détails sont des p95 séparés et comprennent aussi le temps des requêtes vers la base : ils ne s’additionnent pas. « Calendrier » inclut sa lecture et son verrou. Le test ne vérifie pas directement les soldes ni la fluidité graphique.</p></section>}
+ {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.players} joueurs {r.complete?'':'· interrompu'}</h3>
+ {r.game!=='chicken'&&<><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.sky.serverTimes)} · accès base/verrous : {percentile(r.sky.acquireTimes)}</p><small>Connexion : {percentile(r.sky.poolTimes)} · verrou commun : {percentile(r.sky.rowTimes)} · joueur : {percentile(r.sky.playerTimes)} · calendrier : {percentile(r.sky.scheduleTimes)}</small>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
+ {r.game!=='sky'&&<><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.chicken.serverTimes)} · accès base/verrous : {percentile(r.chicken.acquireTimes)}</p><small>Connexion : {percentile(r.chicken.poolTimes)} · verrou commun : {percentile(r.chicken.rowTimes)} · joueur : {percentile(r.chicken.playerTimes)}</small>{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
+ </article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le délai total inclut la connexion du téléphone. Les détails sont des p95 séparés et comprennent aussi le temps des requêtes vers la base : ils ne s’additionnent pas. « Calendrier » inclut sa lecture et son verrou. Le test ne vérifie pas directement les soldes ni la fluidité graphique.</p></section>}
  </>}</main>;
 }
