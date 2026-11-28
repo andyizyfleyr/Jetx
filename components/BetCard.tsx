@@ -5,7 +5,7 @@ import { Minus, Plus } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useGame, type Bet } from '@/store/game';
 import { skyCommand } from '@/lib/centralSky';
-import { displayBetStatus } from '@/lib/skyjetBetDisplay';
+import { displayBetStatus, betActionColor } from '@/lib/skyjetBetDisplay';
 import { MIN_BET, MAX_BET, QUICK_BETS, isValidBetAmount } from '@/lib/betLimits';
 const money = (n: number) => n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -34,12 +34,12 @@ export default function BetCard({ bet, index, amount, setAmount }: { bet: Bet; i
         <button aria-label={`Augmenter la mise ${index + 1}`} onClick={() => update(String(Math.min(MAX_BET, Math.max(MIN_BET, (Number(amount.replace(',', '.')) || MIN_BET) + 100))))}><Plus size={16} /></button>
       </div>
       <div className="quick-bets">{QUICK_BETS.map(n => <button key={n} className={value === n ? 'chosen' : ''} onClick={() => update(String(n))}>{n.toLocaleString('fr-FR')} ₣</button>)}</div>
-      {(error || alreadyPlayed || (syncReady && isValidBetAmount(value) && value>balance)) && <div className="card-error" role="status">{error || (alreadyPlayed?'En attente de la prochaine manche.':'Solde insuffisant.')}</div>}
+      {(error || (syncReady && isValidBetAmount(value) && value>balance)) && <div className="card-error" role="status">{error || 'Solde insuffisant.'}</div>}
       <button className="bet-button bet-green" disabled={!syncReady || actionPending || alreadyPlayed} onClick={submit}>{thisPending?'Patientez…':'Miser'}</button>
     </> : <>
-      <div className="bet-caption">{status === 'active' ? 'Vous gagnez' : status === 'queued' ? (bet.roundId!==undefined && bet.roundId>roundId ? 'En attente de la prochaine manche' : 'Mise placée · cette manche') : 'Règlement en cours'}</div>
+      <div className="bet-caption">{status === 'active' ? 'Vous gagnez' : status === 'queued' ? (bet.roundId!==undefined && bet.roundId>roundId ? 'Mise placée' : 'Mise placée · cette manche') : 'Règlement en cours'}</div>
       <div className="bet-value">{money(status === 'active' ? Math.min(bet.capPayout ?? Infinity, Math.floor(bet.amount * multiplier * 100) / 100) : bet.amount)} ₣</div>
-      <button className={`bet-button ${status === 'active' ? 'bet-green' : 'bet-red'}`} disabled={!syncReady || actionPending || status==='settling'} onClick={() => { void skyCommand(status==='active'?'cash':'cancel',index); }}>{thisPending ? 'Patientez…' : status === 'settling' ? 'Règlement…' : status === 'active' ? 'Encaisser' : 'Annuler'}</button>
+      <button className={`bet-button ${betActionColor(status)}`} disabled={!syncReady || actionPending || status==='settling'} onClick={() => { void skyCommand(status==='active'?'cash':'cancel',index); }}>{thisPending ? 'Patientez…' : status === 'settling' ? 'Règlement…' : status === 'active' ? 'Encaisser' : 'Annuler'}</button>
     </>}
   </motion.div>;
 }
