@@ -22,9 +22,11 @@ export async function chickenAction(tx:PoolClient,playerId:string,actionId:strin
   if(state.phase==='playing')throw new TreasuryError('GAME_IN_PROGRESS');
   if(!Number.isSafeInteger(action.amount)||action.amount<100||action.amount>100000||!difficulties.includes(action.difficulty)||typeof action.free!=='boolean') throw new TreasuryError('INVALID_BET');
   if(action.free&&!state.freeAvailable) throw new TreasuryError('FREE_USED');
+  const config=await tx.query<{difficulty:Difficulty}>('SELECT difficulty FROM demo_chicken_config WHERE id=1');
+  if(!config.rows[0] || !difficulties.includes(config.rows[0].difficulty))throw new TreasuryError('UNAVAILABLE');
   const stake=action.free?500:action.amount,betId=randomUUID(),funded=action.free?BigInt(0):BigInt(stake*100);
   await openWager(tx,{playerId,game:'pilot-chicken',betId,operationId:actionId,stake:BigInt(stake*100),fundedStake:funded});
-  state={...state,phase:'playing',step:0,stake,multiplier:1,difficulty:'Hard',oddsDifficulty:'Easy',free:action.free,freeAvailable:action.free?false:state.freeAvailable,betId};
+  state={...state,phase:'playing',step:0,stake,multiplier:1,difficulty:config.rows[0].difficulty,oddsDifficulty:'Easy',free:action.free,freeAvailable:action.free?false:state.freeAvailable,betId};
  } else {
   if(state.phase!=='playing'||!state.betId)throw new TreasuryError('NO_ACTIVE_GAME');
   const payoutAt=(m:number)=>Math.floor(state.stake*m)*100;
