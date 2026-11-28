@@ -19,7 +19,7 @@ export default function BulkActions({ amounts }: { amounts: string[] }) {
   const placeEverything = () => {
     const invalid = bets.map((bet, i) => eligible(i) && !isValidBetAmount(values[i]) ? i : -1).filter(i => i >= 0);
     set({ invalidBets: invalid });
-    if(invalid.length){notify('Vérifiez les montants surlignés.', 'error');return;}
+    if(invalid.length){notify('Vérifiez les montants surlignés : entre 200 ₣ et 10 000 ₣.', 'error');return;}
     const actions=bets.flatMap((bet,i)=>eligible(i)?[{kind:'place' as const,slot:i,amount:values[i]}]:[]);
     if(actions.length)void skyBatch(actions);
   };
@@ -27,7 +27,7 @@ export default function BulkActions({ amounts }: { amounts: string[] }) {
     <div className="bulk-actions classic-actions" aria-label="Actions groupées">
       {phase === 'FLYING' && active.length > 0 ? <button className="all-button all-green" disabled={!syncReady || actionPending} onClick={() => { void skyBatch(bets.flatMap((_,i)=>statuses[i]==='active'?[{kind:'cash' as const,slot:i}]:[])); }}><strong>{actionPending?'Patientez…':'Tout encaisser'}</strong><span>{money(totalActive)} ₣</span></button>
         : queued.length > 0 ? <button className="all-button all-red" disabled={!syncReady || actionPending} onClick={() => { void skyBatch(bets.flatMap((_,i)=>statuses[i]==='queued'?[{kind:'cancel' as const,slot:i}]:[])); }}><strong>{actionPending?'Patientez…':'Tout annuler'}</strong><span>{money(totalQueued)} ₣</span></button>
-        : <button className="all-button all-place" disabled={!syncReady || actionPending || free.length === 0} onClick={placeEverything}><strong>{actionPending?'Patientez…':phase!=='WAITING'?'Miser · prochain tour':'Placer toutes les mises'}</strong><span>{money(totalPlace)} ₣</span></button>}
+        : <button className="all-button all-place" disabled={!syncReady || actionPending || free.length === 0} onClick={placeEverything}><strong>{actionPending?'Patientez…':'Placer toutes les mises'}</strong><span>{money(totalPlace)} ₣{phase !== 'WAITING' ? ' · prochaine manche' : ''}</span></button>}
     </div>
   </div>;
 }
