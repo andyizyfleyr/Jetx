@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 // Run only against an isolated disposable server and database.
-const {test}=require('node:test');const assert=require('node:assert/strict');const {randomUUID}=require('node:crypto');
+const {Pool}=require('pg');const {test}=require('node:test');const assert=require('node:assert/strict');const {randomUUID}=require('node:crypto');
 test('global Chicken mode applies only to new games and keeps Easy odds', {skip:!process.env.TEST_APP_URL},async()=>{
  const base=process.env.TEST_APP_URL;
  async function request(path,body,cookie,origin=base){const r=await fetch(base+path,{method:body?'POST':'GET',headers:{...(body?{'content-type':'application/json',origin}:{}),...(cookie?{cookie}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};}
@@ -18,4 +18,15 @@ test('global Chicken mode applies only to new games and keeps Easy odds', {skip:
  const next=await request('/api/pilot-chicken',{...start,id:randomUUID()},second);assert.equal(next.data.difficulty,'Medium');assert.equal(next.data.oddsDifficulty,'Easy');
  const cash=await request('/api/pilot-chicken',{kind:'cash',id:randomUUID()},first);assert.equal(cash.status,200);
  const replay=await request('/api/pilot-chicken',{...start,id:randomUUID()},first);assert.equal(replay.data.difficulty,'Medium');
+});
+
+test('mode reads do not wait for the wallet lock', {skip:!process.env.TEST_APP_URL||!process.env.TEST_DATABASE_URL},async()=>{
+ const base=process.env.TEST_APP_URL,db=new Pool({connectionString:process.env.TEST_DATABASE_URL});
+ const r=await fetch(base+'/api/account',{method:'POST',headers:{'content-type':'application/json',origin:base},body:JSON.stringify({action:'register',username:'r'+randomUUID().replaceAll('-','').slice(0,15),password:'motdepasse_test123'})});
+ assert.equal(r.status,200);const cookie=r.headers.get('set-cookie').split(';')[0],client=await db.connect();
+ try{
+  await client.query('BEGIN');await client.query('SELECT id FROM demo_treasury WHERE id=1 FOR UPDATE');
+  const response=await fetch(base+'/api/chicken-mode',{headers:{cookie},signal:AbortSignal.timeout(2000)});
+  assert.equal(response.status,200);assert.ok(['Easy','Medium','Hard','Hardcore'].includes((await response.json()).difficulty));
+ }finally{await client.query('ROLLBACK');client.release();await db.end();}
 });

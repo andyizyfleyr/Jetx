@@ -13,11 +13,23 @@ async function access(request:NextRequest, difficulty?:Difficulty){
  const token=request.cookies.get('chicken_session')?.value;
  if(!token || !/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
  const db=database();await ensureDemoSchema(db);
+ const tokenHash=createHash('sha256').update(token).digest('hex');
+ // A read-only mode request never modifies the wallet. Read account and mode
+ // in one statement, without blocking bets behind the global wallet lock.
+ if(!difficulty){
+  const result=await db.query<{difficulty:Difficulty|null}>(`SELECT c.difficulty FROM demo_sessions s
+   JOIN demo_accounts a ON a.player_id=s.player_id
+   LEFT JOIN demo_chicken_config c ON c.id=1 WHERE s.token_hash=$1`,[tokenHash]);
+  if(!result.rows.length)throw new TreasuryError('AUTH_REQUIRED');
+  if(!result.rows[0].difficulty)throw new TreasuryError('UNAVAILABLE');
+  return {difficulty:result.rows[0].difficulty,oddsDifficulty:'Easy'};
+ }
+ // Writes still take the same lock as starting a game: the winning order of
+ // the two transactions determines which difficulty a new game receives.
  return withTreasuryTransaction(db,async tx=>{
-  const tokenHash=createHash('sha256').update(token).digest('hex');
   const account=await tx.query('SELECT 1 FROM demo_sessions s JOIN demo_accounts a ON a.player_id=s.player_id WHERE s.token_hash=$1',[tokenHash]);
   if(!account.rows.length)throw new TreasuryError('AUTH_REQUIRED');
-  const result=difficulty ? await tx.query<{difficulty:Difficulty}>('UPDATE demo_chicken_config SET difficulty=$1,updated_at=now() WHERE id=1 RETURNING difficulty',[difficulty]) : await tx.query<{difficulty:Difficulty}>('SELECT difficulty FROM demo_chicken_config WHERE id=1');
+  const result=await tx.query<{difficulty:Difficulty}>('UPDATE demo_chicken_config SET difficulty=$1,updated_at=now() WHERE id=1 RETURNING difficulty',[difficulty]);
   if(!result.rows[0])throw new TreasuryError('UNAVAILABLE');
   return {difficulty:result.rows[0].difficulty,oddsDifficulty:'Easy'};
  });
