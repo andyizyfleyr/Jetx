@@ -6,7 +6,7 @@ import { chickenEntryState } from '@/lib/pilot-chicken/entryState';
 type Phase='idle'|'playing'|'won'|'lost';
 type Remote={balance:number;difficulty:Difficulty;oddsDifficulty?:Difficulty;free:boolean;freeAvailable:boolean;phase:Phase;step:number;stake:number;multiplier:number;history:Result[]};
 type State=Remote & {amount:number;mode:'bet'|'free';message:string;event:number;busy:boolean;ready:boolean};
-const initial:State={balance:0,amount:500,difficulty:'Medium',oddsDifficulty:'Easy',mode:'bet',free:false,freeAvailable:false,phase:'idle',step:0,stake:0,multiplier:1,history:[],message:'Connexion…',event:0,busy:false,ready:false};
+const initial:State={balance:0,amount:500,difficulty:'Hard',oddsDifficulty:'Easy',mode:'bet',free:false,freeAvailable:false,phase:'idle',step:0,stake:0,multiplier:1,history:[],message:'Connexion…',event:0,busy:false,ready:false};
 export function useRemoteGame(enabled:boolean){
  const [game,setGame]=useState<State>(initial);const state=useRef(game);const busy=useRef(false);
  const update=useCallback((change:(g:State)=>State)=>{state.current=change(state.current);setGame(state.current);},[]);
