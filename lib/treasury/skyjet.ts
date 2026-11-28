@@ -21,6 +21,7 @@ async function settleDue(tx:PoolClient,now:number){
    (b.auto_target > 0 AND b.flight_start + ln(b.auto_target) / .00006 <= $1 + 5) OR
    (b.cap_payout > 0 AND b.flight_start + ln(b.cap_payout::double precision / w.stake::double precision) / .00006 <= $1 + 5)
   ) ORDER BY b.created_at`,[now]);
+ const settlements:{betId:string;playerId:string;operationId:string;payout:string}[]=[];
  for(const b of due.rows){
   const stake=Number(b.stake),cap=Number(b.cap_payout),capMultiplier=cap>0?cap/stake:Infinity;
   // Preserve the original terms of wagers accepted by older deployments.
@@ -29,10 +30,40 @@ async function settleDue(tx:PoolClient,now:number){
   let payout:number|undefined;
   if(targetTime < b.crash_at && now>=targetTime) payout=Math.min(cap>0?cap:Infinity,Math.floor(stake*target));
   else if(now>=b.crash_at) payout=0;
-  if(payout===undefined)continue;
-  await finishWager(tx,{playerId:b.player_id,betId:b.bet_id,operationId:randomUUID(),payout:BigInt(payout)});
-  await tx.query("UPDATE demo_skyjet_bets SET status='settled' WHERE bet_id=$1",[b.bet_id]);
+  if(payout!==undefined)settlements.push({betId:b.bet_id,playerId:b.player_id,operationId:randomUUID(),payout:BigInt(payout).toString()});
  }
+ if(!settlements.length)return;
+ // One set-based operation replaces many database round trips while retaining
+ // the legacy shared lock and one ledger entry per bet. The running balance is
+ // computed in deterministic input order when a player has multiple payouts.
+ const result=await tx.query<{wagers:string;wallets:string;bets:string;events:string}>(`
+  WITH items AS MATERIALIZED (
+   SELECT x.ord, (x.item->>'betId')::uuid bet_id,(x.item->>'playerId')::uuid player_id,
+    (x.item->>'operationId')::uuid operation_id,(x.item->>'payout')::bigint payout
+   FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS x(item,ord)
+  ), eligible AS MATERIALIZED (
+   SELECT i.* FROM items i JOIN demo_wagers w ON w.bet_id=i.bet_id AND w.player_id=i.player_id AND w.status='open'
+   JOIN demo_shared_wallets sw ON sw.player_id=i.player_id
+  ), wagers AS (
+   UPDATE demo_wagers w SET status='settled',payout=i.payout FROM eligible i WHERE w.bet_id=i.bet_id RETURNING w.bet_id
+  ), reservations AS (
+   UPDATE demo_risk_reservations r SET status='settled',risk=0,updated_at=now()
+   FROM eligible i WHERE r.bet_id=i.bet_id AND r.status='open' RETURNING r.bet_id
+  ), sums AS (SELECT player_id,sum(payout)::bigint amount FROM eligible GROUP BY player_id),
+  wallets AS (
+   UPDATE demo_shared_wallets w SET balance=w.balance+s.amount FROM sums s WHERE w.player_id=s.player_id RETURNING w.player_id,w.balance
+  ), bets AS (
+   UPDATE demo_skyjet_bets b SET status='settled' FROM eligible i WHERE b.bet_id=i.bet_id AND b.status='open' RETURNING b.bet_id
+  ), ledger AS (
+   INSERT INTO demo_wallet_events(operation_id,player_id,game,bet_id,kind,amount,balance_after)
+   SELECT i.operation_id,i.player_id,'skyjet',i.bet_id,'payout',i.payout,
+    w.balance-COALESCE(sum(i.payout) OVER (PARTITION BY i.player_id ORDER BY i.ord ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING),0)
+   FROM eligible i JOIN wallets w ON w.player_id=i.player_id JOIN wagers v ON v.bet_id=i.bet_id JOIN bets b ON b.bet_id=i.bet_id
+   RETURNING bet_id
+  ) SELECT (SELECT count(*) FROM wagers)::text wagers,(SELECT count(*) FROM wallets)::text wallets,
+    (SELECT count(*) FROM bets)::text bets,(SELECT count(*) FROM ledger)::text events`,[JSON.stringify(settlements)]);
+ const counts=result.rows[0],players=new Set(settlements.map(s=>s.playerId)).size;
+ if(Number(counts.wagers)!==settlements.length || Number(counts.bets)!==settlements.length || Number(counts.events)!==settlements.length || Number(counts.wallets)!==players)throw new TreasuryError('INVALID_SETTLEMENT');
 }
 async function snapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound){
  const wallet=await tx.query<{balance:string}>('SELECT balance FROM demo_shared_wallets WHERE player_id=$1',[playerId]);

@@ -15,7 +15,7 @@ export function useGameEngine() {
     let rounds: SharedRound[] = [];
     let snapshotRoundId: number | undefined;
     let refresh: () => Promise<void> = async () => {};
-    let historyKey = -Infinity, lastTick=-1, serverReady = false, lastRefresh = 0;
+    let historyKey = -Infinity, lastTick=-1, serverReady = false, lastRefresh = 0, pollJitter = Math.random();
     const controller = new AbortController();
 
     const syncNow = (): boolean => {
@@ -67,6 +67,7 @@ export function useGameEngine() {
       if (inflight) { refreshQueued = true; return; }
       inflight = true;
       lastRefresh = performance.now();
+      pollJitter = Math.random();
       const requestVersion = visibilityVersion;
       try {
         // One authoritative transaction supplies both the clock and wallet.
@@ -104,7 +105,7 @@ export function useGameEngine() {
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onVisibility);
     void refresh();
-    const interval = window.setInterval(() => { if (document.visibilityState === 'visible' && performance.now()-lastRefresh>=skyPollInterval(useGame.getState().bets)) void refresh(); }, 1000);
+    const interval = window.setInterval(() => { if (document.visibilityState === 'visible' && performance.now()-lastRefresh>=skyPollInterval(useGame.getState().bets,pollJitter)) void refresh(); }, 250);
     const loop = () => { if (!stopped) { syncNow(); frame = requestAnimationFrame(loop); } };
     frame = requestAnimationFrame(loop);
     return () => { stopped = true; stopEngine(); unsubscribeSound(); window.removeEventListener('pointerdown', unlock, true); window.removeEventListener('keydown', unlock, true); controller.abort(); clearInterval(interval); cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('focus', onVisibility); useGame.setState({ syncReady: false, syncNow: () => false }); };
