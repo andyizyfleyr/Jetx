@@ -16,7 +16,7 @@ export default function ChickenModePage(){
   let live=true,pending=false;
   const refresh=()=>{if(pending||revision.current%2!==0||document.visibilityState!=='visible')return;pending=true;const version=revision.current;
    fetch('/api/chicken-mode',{cache:'no-store'}).then(async response=>{if(response.status===401){router.replace('/compte');return;}if(!response.ok)throw Error();const data=await response.json();if(!difficulties.includes(data.difficulty))throw Error();if(live&&version===revision.current)setCurrent(data.difficulty);}).catch(()=>{if(live&&version===revision.current)setMessage('Impossible de charger le mode. Rechargez la page.');}).finally(()=>{pending=false;});};
-  refresh();const interval=window.setInterval(refresh,5000);document.addEventListener('visibilitychange',refresh);
+  refresh();const interval=window.setInterval(refresh,30000);document.addEventListener('visibilitychange',refresh);
   return()=>{live=false;clearInterval(interval);document.removeEventListener('visibilitychange',refresh);};
  },[router]);
  async function select(difficulty:Difficulty){if(busy||difficulty===current)return;revision.current++;setBusy(true);setMessage('');try{const response=await fetch('/api/chicken-mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({difficulty})});if(response.status===401){router.replace('/compte');return;}if(!response.ok)throw Error();const data=await response.json();if(!difficulties.includes(data.difficulty))throw Error();setCurrent(data.difficulty);setMessage(`Mode ${labels[data.difficulty as Difficulty]} activé pour les nouvelles parties.`);}catch{setMessage('Impossible de changer le mode. Réessayez.');}finally{revision.current++;setBusy(false);}}

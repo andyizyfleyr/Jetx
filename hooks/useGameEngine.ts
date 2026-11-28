@@ -4,6 +4,7 @@ import { useGame, makePlayers, type Phase } from '@/store/game';
 import { playSound, setAudioEnabled, stopEngine, unlockAudio, updateEngine } from '@/lib/audio';
 import type { SharedRound } from '@/lib/sharedRounds';
 import { refreshSky } from '@/lib/centralSky';
+import { skyPollInterval } from '@/lib/skySyncPolicy';
 
 const MAX_CLOCK_AGE = 20000;
 
@@ -14,7 +15,7 @@ export function useGameEngine() {
     let rounds: SharedRound[] = [];
     let snapshotRoundId: number | undefined;
     let refresh: () => Promise<void> = async () => {};
-    let historyKey = -Infinity, lastTick=-1, serverReady = false;
+    let historyKey = -Infinity, lastTick=-1, serverReady = false, lastRefresh = 0;
     const controller = new AbortController();
 
     const syncNow = (): boolean => {
@@ -49,9 +50,10 @@ export function useGameEngine() {
         }
         if(s.roundId>=0 && (s.phase!==phase || roundChanged)) {
           if(phase==='CRASHED')playSound('crash',s.sound);
-          // Refresh bet state immediately when a round changes phase instead of
-          // leaving the cash-out controls waiting for the next scheduled poll.
-          void refresh();
+          // Open wagers need immediate reconciliation. Without a wager the
+          // phase is already interpolated locally; a second request adds no
+          // useful bet state, and the next round still forces a clock sync.
+          if(s.bets.some(b=>b.status!=='empty')) void refresh();
         }
         if(phase==='WAITING'){const tick=Math.ceil((round.flightStart-now)/1000);if(tick!==lastTick&&tick>0){lastTick=tick;playSound('tick',s.sound);}}else lastTick=-1;
         updateEngine(s.sound&&phase==='FLYING'&&document.visibilityState==='visible',multiplier);
@@ -64,6 +66,7 @@ export function useGameEngine() {
       if (stopped) return;
       if (inflight) { refreshQueued = true; return; }
       inflight = true;
+      lastRefresh = performance.now();
       const requestVersion = visibilityVersion;
       try {
         // These independent requests run together. Clock latency is measured
@@ -105,7 +108,7 @@ export function useGameEngine() {
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onVisibility);
     void refresh();
-    const interval = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 3000);
+    const interval = window.setInterval(() => { if (document.visibilityState === 'visible' && performance.now()-lastRefresh>=skyPollInterval(useGame.getState().bets)) void refresh(); }, 1000);
     const loop = () => { if (!stopped) { syncNow(); frame = requestAnimationFrame(loop); } };
     frame = requestAnimationFrame(loop);
     return () => { stopped = true; stopEngine(); unsubscribeSound(); window.removeEventListener('pointerdown', unlock, true); window.removeEventListener('keydown', unlock, true); controller.abort(); clearInterval(interval); cancelAnimationFrame(frame); document.removeEventListener('visibilitychange', onVisibility); window.removeEventListener('focus', onVisibility); useGame.setState({ syncReady: false, syncNow: () => false }); };

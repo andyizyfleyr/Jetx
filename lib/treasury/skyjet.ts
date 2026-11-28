@@ -11,7 +11,17 @@ async function openBets(tx:PoolClient,playerId?:string){return (await tx.query<B
 // Resolve caps, auto cashouts and crashes for every player, even disconnected ones.
 // Called under the shared treasury lock before any account operation.
 async function settleDue(tx:PoolClient,now:number){
- for(const b of await openBets(tx)){
+ // Fetch only bets whose crash or automatic settlement could already be due.
+ // A small tolerance avoids excluding a boundary because of SQL float rounding;
+ // the exact checks below remain authoritative before any payout is made.
+ const due=await tx.query<Bet>(`SELECT b.*,w.stake FROM demo_skyjet_bets b
+  JOIN demo_wagers w ON w.bet_id=b.bet_id
+  WHERE b.status='open' AND (
+   b.crash_at <= $1 OR
+   (b.auto_target > 0 AND b.flight_start + ln(b.auto_target) / .00006 <= $1 + 5) OR
+   (b.cap_payout > 0 AND b.flight_start + ln(b.cap_payout::double precision / w.stake::double precision) / .00006 <= $1 + 5)
+  ) ORDER BY b.created_at`,[now]);
+ for(const b of due.rows){
   const stake=Number(b.stake),cap=Number(b.cap_payout),capMultiplier=cap>0?cap/stake:Infinity;
   // Preserve the original terms of wagers accepted by older deployments.
   const target=b.auto_target===null?capMultiplier:Math.min(b.auto_target,capMultiplier);
