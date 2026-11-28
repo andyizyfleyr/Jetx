@@ -55,6 +55,16 @@ export async function readSchedule() {
   });
 }
 
+// Initialize the schedule schema once per warm server instance. A game request
+// reads the current schedule inside its transaction, so repeating a separate
+// schedule transaction for every request would do the same work twice.
+let scheduleInitialization:Promise<void>|undefined;
+export async function ensureScheduleReady() {
+ if(schemaReady)return;
+ scheduleInitialization ??= readSchedule().then(()=>{if(!schemaReady)throw new Error('DATABASE_NOT_CONFIGURED');}).catch(error=>{scheduleInitialization=undefined;throw error;});
+ await scheduleInitialization;
+}
+
 /** Read the schedule while holding the same lock as mode changes. Call inside a transaction. */
 export async function readScheduleLocked(client: PoolClient) {
   await client.query('SELECT pg_advisory_xact_lock($1)', [194851277]);

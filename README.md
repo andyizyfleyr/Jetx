@@ -61,3 +61,7 @@ Tests : `node --experimental-strip-types --test tests/treasury-risk.test.mjs`, `
 
 ### Compte utilisateur
 Un compte est obligatoire pour jouer aux deux jeux ; les API refusent les sessions invitées. Le menu « Mon compte » permet de créer un compte par identifiant et mot de passe. À l'inscription, le solde et les parties de la session invitée sont conservés ; se connecter depuis un autre appareil retrouve le même portefeuille. La connexion à un compte existant remplace la session invitée courante sans fusionner ses données : terminer ses parties invitées et créer un compte pour conserver ce solde avant de changer de compte. Les mots de passe sont hachés avec scrypt et les sessions utilisent des cookies HttpOnly. Les échecs répétés sont limités par identifiant. Il n'existe pas encore de récupération de mot de passe : sa perte empêche de retrouver le compte. Ce système fictif n'est pas adapté à l'argent réel.
+
+### Synchronisation et charge
+
+SkyJet interpole l'affichage entre les synchronisations serveur. Sans mise ouverte, la vérification périodique est espacée à 9 secondes ; avec une mise en attente ou active, elle reste à 3 secondes. Une nouvelle manche et les changements de phase avec une mise ouverte déclenchent aussi une synchronisation. Les actions, le portefeuille et le règlement restent côté serveur. Le règlement sélectionne les mises arrivées à échéance à l'aide d'index ; le verrou transactionnel commun reste en place pour éviter les doubles opérations. La page du mode Chicken vérifie le mode toutes les 30 secondes et au retour sur la page.

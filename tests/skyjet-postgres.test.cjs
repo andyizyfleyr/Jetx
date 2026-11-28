@@ -13,7 +13,7 @@ test('SkyJet accepts and pays without house limits and preserves next round bets
  const schema='skytest_'+randomBytes(8).toString('hex'),admin=new Pool({connectionString:process.env.TEST_DATABASE_URL});let pool;
  try{
   await admin.query(`CREATE SCHEMA ${schema}`);pool=new Pool({connectionString:process.env.TEST_DATABASE_URL,options:`-c search_path=${schema}`});
-  for(const f of ['001_fictitious_treasury.sql','002_fictitious_wallet.sql','004_fictitious_skyjet.sql','005_shared_wallet.sql','007_remove_house_bank.sql'])await pool.query(fs.readFileSync(path.join(root,'db/migrations',f),'utf8'));
+  for(const f of ['001_fictitious_treasury.sql','002_fictitious_wallet.sql','004_fictitious_skyjet.sql','005_shared_wallet.sql','007_remove_house_bank.sql','011_skyjet_due_indexes.sql'])await pool.query(fs.readFileSync(path.join(root,'db/migrations',f),'utf8'));
   const tx=fn=>withTreasuryTransaction(pool,fn);
   await pool.query('UPDATE demo_treasury SET equity=0 WHERE id=1');
   const now=Date.now(),round={id:42,start:now,flightStart:now+5000,crashAt:now+30000,end:now+33000,crash:4,mode:'normal'},player=randomUUID();
@@ -30,6 +30,15 @@ test('SkyJet accepts and pays without house limits and preserves next round bets
   assert.equal(cashed.balance,30012.36);
   const repeat=await tx(t=>skyAction(t,manual,cashId,{kind:'cash',slot:0},round,now+6000));assert.equal(repeat.balance,cashed.balance);
   assert.deepEqual((await tx(t=>skySnapshot(t,manual,now+6500,round))).results,cashed.results);
+  // A disconnected player's auto wager settles exactly once, only once due.
+  const disconnected=randomUUID();
+  await tx(t=>skyAction(t,disconnected,randomUUID(),{kind:'place',slot:1,amount:20000,autoTarget:1.1},round,now));
+  const autoDue=round.flightStart+Math.log(1.1)/.00006;
+  await tx(t=>skySnapshot(t,manual,autoDue-1,round));
+  let open=await pool.query("SELECT status FROM demo_skyjet_bets WHERE player_id=$1",[disconnected]);assert.equal(open.rows[0].status,'open');
+  await tx(t=>skySnapshot(t,manual,autoDue+1,round));
+  const credited=await tx(t=>skySnapshot(t,disconnected,autoDue+2,round));assert.equal(credited.balance,30020);assert.equal(credited.bets.length,0);
+  const events=await pool.query("SELECT count(*)::int AS count FROM demo_wallet_events WHERE player_id=$1 AND kind='payout'",[disconnected]);assert.equal(events.rows[0].count,1);
   const placed=await tx(t=>skyAction(t,player,randomUUID(),{kind:'place',slot:0,amount:20000,autoTarget:1.1},round,now));assert.equal(placed.balance,29800);
   const reserved=await pool.query('SELECT 1 FROM demo_risk_reservations WHERE player_id=$1',[player]);assert.equal(reserved.rows.length,0);
   const settled=await tx(t=>skySnapshot(t,player,now+7000));assert.equal(settled.bets.length,0);assert.equal(settled.balance,30020);
