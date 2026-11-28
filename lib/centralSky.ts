@@ -3,6 +3,7 @@ import { useGame, type Bet } from '@/store/game';
 import { SkySnapshotGuard } from '@/lib/skySnapshotGuard';
 import { actionFeedback, settlementFeedback, type FeedbackBet } from '@/lib/skyFeedback';
 import { playSound } from '@/lib/audio';
+import type { SharedRound } from '@/lib/sharedRounds';
 export const centralSkyEnabled=true;
 let busy=false;
 const snapshotGuard = new SkySnapshotGuard();
@@ -14,7 +15,7 @@ export function applySkySnapshot(data:{balance:number;usedRoundId:number|null;us
  if(!Number.isFinite(data.balance)||!Array.isArray(data.bets)||!Array.isArray(data.usedSlots))throw Error('Réponse invalide');
  useGame.setState(s=>({balance:data.balance,usedRoundId:data.usedRoundId,usedSlots:data.usedSlots,bets:s.bets.map((old,i)=>{const b=data.bets.find(x=>x.slot===i);const result=data.results?.find(x=>x.slot===i);return b?{...old,amount:b.amount,lastAmount:b.amount,roundId:b.roundId,status:b.status,capPayout:b.capPayout??undefined,result:undefined}:({...old,status:'empty',roundId:undefined,capPayout:undefined,result:result?{type:result.type,amount:result.amount,roundId:result.roundId}:undefined} as Bet);})}));
 }
-export async function refreshSky(force=false){const current=snapshotGuard.capture();const response=await fetch('/api/skyjet',{cache:'no-store'});if(response.status===401){window.location.href=window.location.origin+'/compte';throw Error('Compte requis');}if(!response.ok)throw Error('Service indisponible');const data=await response.json();if(snapshotGuard.canApply(current,force)){const before=currentBets();applySkySnapshot(data);if(!force)announce(settlementFeedback(before,data.results ?? []));}}
+export async function refreshSky(force=false,signal?:AbortSignal):Promise<{serverTime:number;rounds:SharedRound[];usedRoundId:number|null}>{const current=snapshotGuard.capture();const response=await fetch('/api/skyjet',{cache:'no-store',signal});if(response.status===401){window.location.href=window.location.origin+'/compte';throw Error('Compte requis');}if(!response.ok)throw Error('Service indisponible');const data=await response.json();if(!Number.isFinite(data.serverTime)||!Array.isArray(data.rounds)||!data.rounds.length)throw Error('Réponse invalide');if(snapshotGuard.canApply(current,force)){const before=currentBets();applySkySnapshot(data);if(!force)announce(settlementFeedback(before,data.results ?? []));}return {serverTime:data.serverTime,rounds:data.rounds,usedRoundId:data.usedRoundId};}
 export async function skyCommand(kind:'place'|'cancel'|'cash',slot:number,amount?:number){
  return skyBatch([{kind,slot,amount}]);
 }
