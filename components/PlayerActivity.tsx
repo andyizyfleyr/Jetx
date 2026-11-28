@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { useGame } from '@/store/game';
+import { displayBetStatus } from '@/lib/skyjetBetDisplay';
 
 const desktopQuery = '(min-width: 1000px)';
 const subscribeDesktop = (callback: () => void) => {
@@ -36,7 +37,7 @@ export default function PlayerActivity() {
         <div className="activity-player"><span className="activity-avatar own">V</span><span>Vous</span></div>
         <span className="activity-stake">{amount(bet.amount)} ₣</span>
         {bet.status === 'empty' && bet.result?.type === 'won' ? <div className="activity-result won"><strong>+{amount(bet.result.amount)} ₣</strong><small>Encaissée</small></div>
-          : <div className="activity-result"><span>{bet.status === 'empty' ? 'Perdue' : bet.status === 'active' ? 'En vol' : bet.roundId === roundId ? 'En attente' : 'Prochaine manche'}</span></div>}
+          : <div className="activity-result"><span>{bet.status === 'empty' ? 'Perdue' : displayBetStatus(bet,phase,roundId) === 'active' ? 'En vol' : bet.roundId === roundId ? 'En attente' : 'Prochaine manche'}</span></div>}
       </div>)}
       {rows.length ? rows.map(({ player, index }) => <div className="activity-row" key={index}>
         <div className="activity-player"><span className="activity-avatar">{player.name[0].toUpperCase()}</span><span>{player.name}</span></div>
