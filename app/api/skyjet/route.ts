@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import { Pool } from 'pg';
+import { databasePool } from '@/lib/dbPool';
 import { ensureDemoSchema } from '@/lib/treasury/schema';
 import { withPlayerTreasuryTransaction, TreasuryError, type TransactionTiming } from '@/lib/treasury/transactions';
 import { skyAction, skySnapshot } from '@/lib/treasury/skyjet';
 import { ensureScheduleReady, readScheduleLocked } from '@/lib/modeStore';
 import { authenticatedPlayer } from '@/lib/treasury/loadAuth';
-const name='chicken_session';let pool:Pool|undefined;
-function db(){if(!process.env.DATABASE_URL)throw new TreasuryError('UNAVAILABLE');return pool??=new Pool({connectionString:process.env.DATABASE_URL,max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});}
+const name='chicken_session';function db(){const pool=databasePool();if(!pool)throw new TreasuryError('UNAVAILABLE');return pool;}
 function validOrigin(request:NextRequest){try{return new URL(request.headers.get('origin')||request.headers.get('referer')||'').host===(request.headers.get('x-forwarded-host')||request.headers.get('host'));}catch{return false;}}
 function fail(e:unknown){if(e instanceof TreasuryError && e.code==='AUTH_REQUIRED')return NextResponse.json({error:'AUTH_REQUIRED'},{status:401,headers:{'Cache-Control':'no-store'}});if(e instanceof TreasuryError && /^(INVALID_|NO_ACTIVE|GAME_IN|INSUFFICIENT)/.test(e.code))return NextResponse.json({error:e.code},{status:409});console.error('SkyJet server unavailable',e instanceof Error?e.message:'unknown');return NextResponse.json({error:'UNAVAILABLE'},{status:503});}
 export async function GET(request:NextRequest){const start=performance.now(),timing:TransactionTiming={};try{
