@@ -1,4 +1,7 @@
-/** Keep active wagers responsive; idle screens need fewer background reads. */
-export function skyPollInterval(bets:readonly {status:'empty'|'queued'|'active'}[]) {
- return bets.some(b=>b.status!=='empty') ? 3000 : 9000;
+/** Spread background polls without making the maximum sync interval longer. */
+export function skyPollInterval(bets:readonly {status:'empty'|'queued'|'active'}[],random:number=0.5) {
+ const active=bets.some(b=>b.status!=='empty');
+ const fraction=Math.max(0,Math.min(1,random));
+ // The engine checks every 250 ms, so reserve that extra time in the budget.
+ return (active?2500:8000)+fraction*(active?250:750);
 }

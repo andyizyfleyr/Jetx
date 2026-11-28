@@ -17,6 +17,17 @@ test('SkyJet accepts and pays without house limits and preserves next round bets
   const tx=fn=>withTreasuryTransaction(pool,fn);
   await pool.query('UPDATE demo_treasury SET equity=0 WHERE id=1');
   const now=Date.now(),round={id:42,start:now,flightStart:now+5000,crashAt:now+30000,end:now+33000,crash:4,mode:'normal'},player=randomUUID();
+  // Two automatic payouts for one player preserve individual ledger balances.
+  const dual=randomUUID();
+  for(const slot of [0,1])await tx(t=>skyAction(t,dual,randomUUID(),{kind:'place',slot,amount:20000,autoTarget:1.1},round,now));
+  const dualDue=round.flightStart+Math.log(1.1)/.00006+1;
+  await assert.rejects(tx(async t=>{await skySnapshot(t,dual,dualDue,round);throw Error('interrupted before commit');}),/interrupted before commit/);
+  const rolledBack=await pool.query("SELECT status FROM demo_skyjet_bets WHERE player_id=$1",[dual]);assert.ok(rolledBack.rows.every(r=>r.status==='open'));
+  const beforeRetry=await pool.query('SELECT balance FROM demo_shared_wallets WHERE player_id=$1',[dual]);assert.equal(beforeRetry.rows[0].balance,'2960000');
+  const dualDone=await tx(t=>skySnapshot(t,dual,round.flightStart+Math.log(1.1)/.00006+1,round));
+  assert.equal(dualDone.balance,30040);assert.equal(dualDone.bets.length,0);
+  const dualEvents=await pool.query("SELECT balance_after::bigint AS balance FROM demo_wallet_events WHERE player_id=$1 AND kind='payout' ORDER BY balance_after",[dual]);
+  assert.deepEqual(dualEvents.rows.map(x=>x.balance),['2982000','3004000']);
   // A manually placed bet remains cashable in flight and reports the real payout.
   const manual=randomUUID();
   const queuedManual=await tx(t=>skyAction(t,manual,randomUUID(),{kind:'place',slot:0,amount:20000,autoTarget:null,expectedRoundId:42},round,now));
