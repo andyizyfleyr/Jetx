@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { Pool } from 'pg';
 import { ensureDemoSchema } from '@/lib/treasury/schema';
-import { withTreasuryTransaction, TreasuryError } from '@/lib/treasury/transactions';
+import { withPlayerTreasuryTransaction, TreasuryError, type TransactionTiming } from '@/lib/treasury/transactions';
 import { chickenAction, chickenSnapshot } from '@/lib/treasury/chicken';
 import { difficulties, type Difficulty } from '@/lib/pilot-chicken/format';
 import { authenticatedPlayer } from '@/lib/treasury/loadAuth';
@@ -11,14 +11,13 @@ let pool:Pool | undefined;
 function db(){if(!process.env.DATABASE_URL) throw new TreasuryError('UNAVAILABLE');return pool ??= new Pool({connectionString:process.env.DATABASE_URL,max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});}
 function validOrigin(request:NextRequest){try{const source=request.headers.get('origin')||request.headers.get('referer')||'';return new URL(source).host===(request.headers.get('x-forwarded-host')||request.headers.get('host'));}catch{return false;}}
 function fail(e:unknown){if(e instanceof TreasuryError && e.code==='AUTH_REQUIRED')return NextResponse.json({error:'AUTH_REQUIRED'},{status:401,headers:{'Cache-Control':'no-store'}});if(e instanceof TreasuryError && /^(INVALID_|NO_ACTIVE|GAME_IN|FREE_USED|INSUFFICIENT)/.test(e.code)) return NextResponse.json({error:e.code},{status:409});console.error('Pilot Chicken server unavailable', e instanceof Error ? e.message : 'unknown');return NextResponse.json({error:'UNAVAILABLE'},{status:503});}
-export async function GET(request:NextRequest){try{
+export async function GET(request:NextRequest){const start=performance.now(),timing:TransactionTiming={};try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
- const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{
-  const player=await authenticatedPlayer(tx,request,token);return chickenSnapshot(tx,player);
- });
- return NextResponse.json(result,{headers:{'Cache-Control':'no-store'}});
+ const database=db();await ensureDemoSchema(database);const result=await withPlayerTreasuryTransaction(database,tx=>authenticatedPlayer(tx,request,token),(tx,player)=>chickenSnapshot(tx,player),timing);
+ return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}`}});
 }catch(e){return fail(e);}}
 export async function POST(request:NextRequest){
+ const start=performance.now(),timing:TransactionTiming={};
  if(!validOrigin(request))return NextResponse.json({error:'ORIGIN'},{status:403});
  try{
   const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
@@ -27,7 +26,7 @@ export async function POST(request:NextRequest){
   let action:{kind:'start';amount:number;difficulty:Difficulty;free:boolean}|{kind:'next'|'cash'};
   if(body.kind==='start'&&Number.isSafeInteger(body.amount)&&difficulties.includes(body.difficulty)&&typeof body.free==='boolean') action={kind:'start',amount:body.amount,difficulty:body.difficulty,free:body.free};
   else if(body.kind==='next'||body.kind==='cash')action={kind:body.kind};else throw new TreasuryError('INVALID_ACTION');
-  const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{const player=await authenticatedPlayer(tx,request,token);return chickenAction(tx,player,id,action);});
-  return NextResponse.json(result,{headers:{'Cache-Control':'no-store'}});
+  const database=db();await ensureDemoSchema(database);const result=await withPlayerTreasuryTransaction(database,tx=>authenticatedPlayer(tx,request,token),(tx,player)=>chickenAction(tx,player,id,action),timing);
+  return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}`}});
  }catch(e){return fail(e);}
 }

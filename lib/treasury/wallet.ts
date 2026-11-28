@@ -5,16 +5,24 @@ import { TreasuryError } from './transactions';
 type GameName = 'skyjet' | 'pilot-chicken';
 type Wager = { player_id: string; game: GameName; stake: string; funded_stake: string; status: string; payout: string | null };
 
-// All functions require the transaction and locked treasury row from
-// withTreasuryTransaction. They are internal: server game engines must validate
+// All functions require a treasury transaction: either the exclusive lock, or
+// the player-scoped lock from withPlayerTreasuryTransaction. They are internal: server game engines must validate
 // player identity, stake limits, free-bet entitlement and every outcome.
 export async function createDemoWallet(tx: PoolClient, playerId: string, game: GameName, operationId: string) {
-  // Per-game rows are retained solely to satisfy historical foreign keys.
-  await tx.query('INSERT INTO demo_wallets (player_id, game, balance) VALUES ($1,$2,0) ON CONFLICT (player_id, game) DO NOTHING', [playerId, game]);
-  const initial = BigInt(3000000);
-  const result = await tx.query('INSERT INTO demo_shared_wallets (player_id, balance) VALUES ($1,$2) ON CONFLICT (player_id) DO NOTHING RETURNING balance', [playerId, initial.toString()]);
-  if (result.rows.length) await tx.query("INSERT INTO demo_wallet_events (operation_id,player_id,game,kind,amount,balance_after) VALUES ($1,$2,$3,'initial',$4,$4)", [operationId, playerId, game, initial.toString()]);
-  return result.rows.length > 0;
+  // Initialize legacy and shared rows in one round trip. The event is emitted
+  // only for the transaction that actually created the shared wallet.
+  const result=await tx.query<{created:boolean}>(`WITH legacy AS (
+    INSERT INTO demo_wallets(player_id,game,balance) VALUES($1,$2,0)
+    ON CONFLICT(player_id,game) DO NOTHING RETURNING player_id
+  ), shared AS (
+    INSERT INTO demo_shared_wallets(player_id,balance) VALUES($1,3000000)
+    ON CONFLICT(player_id) DO NOTHING RETURNING balance
+  ), event AS (
+    INSERT INTO demo_wallet_events(operation_id,player_id,game,kind,amount,balance_after)
+    SELECT $3,$1,$2,'initial',3000000,3000000 FROM shared CROSS JOIN (SELECT count(*) FROM legacy) AS initialized
+    RETURNING operation_id
+  ) SELECT EXISTS(SELECT 1 FROM shared) AS created, (SELECT count(*) FROM event) AS events`,[playerId,game,operationId]);
+  return result.rows[0].created;
 }
 
 export async function openWager(tx: PoolClient, args: { playerId: string; game: GameName; betId: string; operationId: string; stake: bigint; fundedStake: bigint }) {
@@ -29,8 +37,10 @@ export async function openWager(tx: PoolClient, args: { playerId: string; game: 
   }
   const balance = await tx.query<{ balance: string }>('UPDATE demo_shared_wallets SET balance = balance - $2::bigint WHERE player_id=$1 AND balance >= $2::bigint RETURNING balance', [args.playerId, args.fundedStake.toString()]);
   if (!balance.rows[0]) throw new TreasuryError('INSUFFICIENT_BALANCE');
-  await tx.query("INSERT INTO demo_wagers(bet_id,player_id,game,stake,funded_stake,status) VALUES ($1,$2,$3,$4,$5,'open')", [args.betId,args.playerId,args.game,args.stake.toString(),args.fundedStake.toString()]);
-  await tx.query("INSERT INTO demo_wallet_events(operation_id,player_id,game,bet_id,kind,amount,balance_after) VALUES ($1,$2,$3,$4,'stake',$5,$6)", [args.operationId,args.playerId,args.game,args.betId,(-args.fundedStake).toString(),balance.rows[0].balance]);
+  await tx.query(`WITH wager AS (
+    INSERT INTO demo_wagers(bet_id,player_id,game,stake,funded_stake,status) VALUES ($1,$2,$3,$4,$5,'open') RETURNING bet_id
+  ) INSERT INTO demo_wallet_events(operation_id,player_id,game,bet_id,kind,amount,balance_after)
+    SELECT $6,$2,$3,bet_id,'stake',$7,$8 FROM wager`,[args.betId,args.playerId,args.game,args.stake.toString(),args.fundedStake.toString(),args.operationId,(-args.fundedStake).toString(),balance.rows[0].balance]);
   return { applied: true };
 }
 
@@ -47,10 +57,16 @@ export async function finishWager(tx: PoolClient, args: { playerId: string; betI
   }
   const funded = BigInt(bet.funded_stake);
   if (bet.status !== 'open' || (args.cancel && args.payout !== funded)) throw new TreasuryError('INVALID_SETTLEMENT');
-  // Mark legacy reservations closed without consulting or changing house funds.
-  await tx.query("UPDATE demo_risk_reservations SET status=$2,risk=0,updated_at=now() WHERE bet_id=$1 AND status='open'",[args.betId,args.cancel?'cancelled':'settled']);
-  const balance = await tx.query<{ balance: string }>('UPDATE demo_shared_wallets SET balance=balance+$2::bigint WHERE player_id=$1 RETURNING balance', [args.playerId,args.payout.toString()]);
-  await tx.query('UPDATE demo_wagers SET status=$2, payout=$3 WHERE bet_id=$1', [args.betId,args.cancel ? 'cancelled':'settled',args.payout.toString()]);
-  await tx.query('INSERT INTO demo_wallet_events(operation_id,player_id,game,bet_id,kind,amount,balance_after) VALUES ($1,$2,$3,$4,$5,$6,$7)', [args.operationId,args.playerId,bet.game,args.betId,args.cancel?'refund':'payout',args.payout.toString(),balance.rows[0].balance]);
+  // Settlement and its ledger entry remain atomic, with fewer database trips.
+  const settled=await tx.query(`WITH reservation AS (
+    UPDATE demo_risk_reservations SET status=$2,risk=0,updated_at=now() WHERE bet_id=$1 AND status='open' RETURNING bet_id
+  ), balance AS (
+    UPDATE demo_shared_wallets SET balance=balance+$3::bigint WHERE player_id=$4 RETURNING balance
+  ), wager AS (
+    UPDATE demo_wagers SET status=$2,payout=$3 WHERE bet_id=$1 RETURNING bet_id
+  ) INSERT INTO demo_wallet_events(operation_id,player_id,game,bet_id,kind,amount,balance_after)
+    SELECT $5,$4,$6,w.bet_id,$7,$3,b.balance FROM wager w CROSS JOIN balance b
+    RETURNING operation_id`,[args.betId,args.cancel?'cancelled':'settled',args.payout.toString(),args.playerId,args.operationId,bet.game,args.cancel?'refund':'payout']);
+  if(settled.rowCount!==1)throw new TreasuryError('INVALID_SETTLEMENT');
   return { applied: true };
 }

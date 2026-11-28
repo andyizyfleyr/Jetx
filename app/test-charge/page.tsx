@@ -3,13 +3,14 @@ import {useEffect,useRef,useState} from 'react';
 import Link from 'next/link';
 import './style.css';
 
-type Metrics={count:number;bad:number;conflict:number;times:number[];codes:Record<string,number>};
+type Metrics={count:number;bad:number;conflict:number;times:number[];serverTimes:number[];acquireTimes:number[];codes:Record<string,number>};
 type Stage={players:number;complete:boolean;sky:Metrics;chicken:Metrics};
 type Player={token:string;game:'sky'|'chicken'};
 type Data={error?:string;serverTime?:number;rounds?:{id:number;start:number;end:number;flightStart:number;crashAt:number}[];bets?:unknown[];balance?:number;usedRoundId?:number;usedSlots?:number[];phase?:string;step?:number};
 const delay=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
-const empty=():Metrics=>({count:0,bad:0,conflict:0,times:[],codes:{}});
-function p95(m:Metrics){if(!m.times.length)return '—';const a=[...m.times].sort((x,y)=>x-y);return `${Math.round(a[Math.floor((a.length-1)*.95)])} ms`;}
+const empty=():Metrics=>({count:0,bad:0,conflict:0,times:[],serverTimes:[],acquireTimes:[],codes:{}});
+function percentile(times:number[]){if(!times.length)return '—';const a=[...times].sort((x,y)=>x-y);return `${Math.round(a[Math.floor((a.length-1)*.95)])} ms`;}
+const p95=(m:Metrics)=>percentile(m.times);
 const steps=[10,25,50,100,250,500,1000];
 export default function LoadTestPage(){
  const [auth,setAuth]=useState<'loading'|'allowed'|'denied'|'error'>('loading');
@@ -26,11 +27,11 @@ export default function LoadTestPage(){
   async function request(player:Player,body?:Record<string,unknown>){
    const start=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort(),timeout=window.setTimeout(()=>ctrl.abort(),12000);
    abort.signal.addEventListener('abort',onAbort,{once:true});if(abort.signal.aborted)ctrl.abort();
-   let status=0,data:Data={};
-   try{const response=await fetch(player.game==='sky'?'/api/skyjet':'/api/pilot-chicken',{method:body?'POST':'GET',headers:{'x-load-player':player.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ctrl.signal,referrerPolicy:'same-origin',cache:'no-store'});status=response.status;data=await response.json();}catch{}finally{clearTimeout(timeout);abort.signal.removeEventListener('abort',onAbort);}
+   let status=0,data:Data={},serverTime:number|undefined,acquireTime:number|undefined;
+   try{const response=await fetch(player.game==='sky'?'/api/skyjet':'/api/pilot-chicken',{method:body?'POST':'GET',headers:{'x-load-player':player.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ctrl.signal,referrerPolicy:'same-origin',cache:'no-store'});status=response.status;const timing=response.headers.get('server-timing')||'';const app=timing.match(/(?:^|,)\s*app;dur=([\d.]+)/),acquisition=timing.match(/(?:^|,)\s*acquisition;dur=([\d.]+)/);if(app)serverTime=Number(app[1]);if(acquisition)acquireTime=Number(acquisition[1]);data=await response.json();}catch{}finally{clearTimeout(timeout);abort.signal.removeEventListener('abort',onAbort);}
    if(!stopRef.current){
     const bad=status===0||status===429||status>=500||(status>=400&&status!==409),code=status===409?`409 ${typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?data.error:''}`:String(status||'réseau');
-    if(current){const metric=player.game==='sky'?current.sky:current.chicken;metric.count++;if(bad)metric.bad++;if(status===409)metric.conflict++;metric.times.push(performance.now()-start);metric.codes[code]=(metric.codes[code]||0)+1;}
+    if(current){const metric=player.game==='sky'?current.sky:current.chicken;metric.count++;if(bad)metric.bad++;if(status===409)metric.conflict++;metric.times.push(performance.now()-start);if(serverTime!==undefined)metric.serverTimes.push(serverTime);if(acquireTime!==undefined)metric.acquireTimes.push(acquireTime);metric.codes[code]=(metric.codes[code]||0)+1;}
     recent.push(bad);if(recent.length>50)recent.shift();
     if(status===401)halt('Session expirée ou accès refusé.');else if(recent.length>=20&&recent.filter(Boolean).length/recent.length>=.10)halt('Arrêt automatique : trop d’erreurs ou délais dépassés.');
    }
@@ -79,7 +80,7 @@ export default function LoadTestPage(){
   }
  }
  function stop(){stopRef.current=true;abortRef.current?.abort();setMessage('Arrêt en cours…');}
- async function share(){const text=results.map(r=>`${r.players} joueurs : SkyJet ${r.sky.count} requêtes, p95 ${p95(r.sky)}, erreurs ${r.sky.bad}, refus ${r.sky.conflict} ; Chicken ${r.chicken.count} requêtes, p95 ${p95(r.chicken)}, erreurs ${r.chicken.bad}, refus ${r.chicken.conflict}${r.complete?'':' (interrompu)'}`).join('\n');try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}}
+ async function share(){const text=results.map(r=>`${r.players} joueurs : SkyJet ${r.sky.count} requêtes, p95 ${p95(r.sky)}, serveur p95 ${percentile(r.sky.serverTimes)}, acquisition p95 ${percentile(r.sky.acquireTimes)}, erreurs ${r.sky.bad}, refus ${r.sky.conflict} ; Chicken ${r.chicken.count} requêtes, p95 ${p95(r.chicken)}, serveur p95 ${percentile(r.chicken.serverTimes)}, acquisition p95 ${percentile(r.chicken.acquireTimes)}, erreurs ${r.chicken.bad}, refus ${r.chicken.conflict}${r.complete?'':' (interrompu)'}`).join('\n');try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}}
  return <main className="load-page"><header><Link href="/">← Retour</Link><span>SKYJET · PILOT CHICKEN</span><h1>Test de charge</h1></header>
  {auth==='loading'?<p>Vérification du compte…</p>:auth==='error'?<section><p>Le service est indisponible. Réessaie plus tard.</p></section>:auth==='denied'?<section><p>Cette page est réservée au compte autorisé. Connecte-toi avec <strong>andyizyfleur</strong>.</p><Link className="load-link" href="/compte">Ouvrir mon compte</Link></section>:<>
  <section><p className="load-warning"><strong>Attention :</strong> ce test utilise les vrais serveurs et peut ralentir les joueurs ou augmenter la consommation Vercel/Neon. Les données des parties simulées restent en base.</p><p>Garde cette page ouverte pendant le test. Les joueurs sont simulés par ton téléphone, pas par 1 000 navigateurs indépendants.</p>
@@ -89,6 +90,6 @@ export default function LoadTestPage(){
  {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>Lancer progressivement</button>}
  {activeRun&&<button className="load-secondary" onClick={()=>void reset()}>Arrêter l’ancien test</button>}
  <p role="status" className="load-status">{live||message}</p></section>
- {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.players} joueurs {r.complete?'':'· interrompu'}</h3><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le test ne vérifie pas directement les soldes en base ni la fluidité graphique. Les délais incluent la connexion de ton téléphone.</p></section>}
+ {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.players} joueurs {r.complete?'':'· interrompu'}</h3><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.sky.serverTimes)} · accès base/verrous : {percentile(r.sky.acquireTimes)}</p><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.chicken.serverTimes)} · accès base/verrous : {percentile(r.chicken.acquireTimes)}</p>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le délai total inclut la connexion du téléphone. Le délai d’accès base/verrous inclut la connexion à la base et l’acquisition des verrous ; ce n’est pas uniquement l’attente du verrou. Le test ne vérifie pas directement les soldes ni la fluidité graphique.</p></section>}
  </>}</main>;
 }

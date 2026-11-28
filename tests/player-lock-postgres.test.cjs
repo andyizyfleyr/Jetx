@@ -1,0 +1,30 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{randomUUID,randomBytes}=require('node:crypto'),{Pool}=require('pg'),ts=require('typescript');
+const url=process.env.TEST_DATABASE_URL,root=path.resolve(__dirname,'..');
+const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
+const timeout=ms=>new Promise(r=>setTimeout(r,ms));
+test('player transactions overlap different players, serialize same player and exclude legacy lock',{skip:!url,timeout:20000},async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'player-lock-')),src=fs.readFileSync(path.join(root,'lib/treasury/transactions.ts'),'utf8').replace("import 'server-only';",'');
+ fs.writeFileSync(path.join(dir,'transactions.cjs'),ts.transpile(src,{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}));
+ const {withTreasuryTransaction,withPlayerTreasuryTransaction}=require(path.join(dir,'transactions.cjs'));
+ const schema='lock_'+randomBytes(8).toString('hex'),admin=new Pool({connectionString:url});let pool;const tasks=[],release=deferred(),releaseLegacy=deferred();
+ try{
+  await admin.query(`CREATE SCHEMA ${schema}`);pool=new Pool({connectionString:url,options:`-c search_path=${schema}`,max:8});await pool.query('CREATE TABLE demo_treasury (id smallint PRIMARY KEY); INSERT INTO demo_treasury VALUES (1)');
+  const first=randomUUID(),second=randomUUID(),entered=deferred(),otherEntered=deferred(),sameEntered=deferred(),legacyEntered=deferred();
+  tasks.push(withPlayerTreasuryTransaction(pool,async()=>first,async()=>{entered.resolve();await release.promise;}));await entered.promise;
+  tasks.push(withPlayerTreasuryTransaction(pool,async()=>second,async()=>{otherEntered.resolve();}));
+  assert.equal(await Promise.race([otherEntered.promise.then(()=>true),timeout(1500).then(()=>false)]),true,'different players should proceed concurrently');
+  tasks.push(withPlayerTreasuryTransaction(pool,async()=>first,async()=>{sameEntered.resolve();}));
+  await timeout(100);
+  tasks.push(withTreasuryTransaction(pool,async()=>{legacyEntered.resolve();}));
+  assert.equal(await Promise.race([sameEntered.promise.then(()=>true),timeout(150).then(()=>false)]),false,'same player must wait');
+  assert.equal(await Promise.race([legacyEntered.promise.then(()=>true),timeout(150).then(()=>false)]),false,'legacy transaction must wait for player transactions');
+  release.resolve();await Promise.all(tasks);assert.equal(await Promise.race([sameEntered.promise.then(()=>true),timeout(1500).then(()=>false)]),true);assert.equal(await Promise.race([legacyEntered.promise.then(()=>true),timeout(1500).then(()=>false)]),true);
+  // The reverse direction matters during rolling deployment, too.
+  const legacyHeld=deferred(),playerAfterLegacy=deferred();
+  const a=withTreasuryTransaction(pool,async()=>{legacyHeld.resolve();await releaseLegacy.promise;});tasks.push(a);await legacyHeld.promise;
+  const b=withPlayerTreasuryTransaction(pool,async()=>first,async()=>{playerAfterLegacy.resolve();});tasks.push(b);
+  assert.equal(await Promise.race([playerAfterLegacy.promise.then(()=>true),timeout(150).then(()=>false)]),false,'new player must wait for old exclusive version');
+  releaseLegacy.resolve();await Promise.all([a,b]);assert.equal(await Promise.race([playerAfterLegacy.promise.then(()=>true),timeout(1500).then(()=>false)]),true);
+ }finally{release.resolve();releaseLegacy.resolve();await Promise.allSettled(tasks);if(pool)await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();fs.rmSync(dir,{recursive:true,force:true});}
+});
