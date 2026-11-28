@@ -5,12 +5,25 @@ export class TreasuryError extends Error {
   constructor(public readonly code: string) { super(code); }
 }
 
-export type TransactionTiming = { started?: number; acquireMs?: number; poolMs?: number; rowMs?: number; playerMs?: number; scheduleMs?: number };
+export type TransactionTiming = { started?: number; acquireMs?: number; poolMs?: number; rowMs?: number; playerMs?: number; scheduleMs?: number; poolFresh?: boolean; poolFailure?: 'POOL_QUEUE_TIMEOUT'|'POOL_CONNECT_TIMEOUT'|'POOL_CONNECT_ERROR' };
 
 async function transaction<T>(pool: Pool, mode: 'exclusive' | 'player', execute: (tx: PoolClient) => Promise<T>, timing?: TransactionTiming): Promise<T> {
   if (timing) timing.started = performance.now();
-  const client = await pool.connect();
-  if (timing) timing.poolMs = performance.now() - timing.started!;
+  let client:PoolClient;
+  try { client=await pool.connect(); }
+  catch(error) {
+    if(timing){
+      timing.poolMs=performance.now()-timing.started!;
+      const message=error instanceof Error?error.message:'';
+      timing.poolFailure=message==='timeout exceeded when trying to connect'?'POOL_QUEUE_TIMEOUT':message==='Connection terminated due to connection timeout'?'POOL_CONNECT_TIMEOUT':'POOL_CONNECT_ERROR';
+    }
+    throw error;
+  }
+  if (timing) {
+    timing.poolMs = performance.now() - timing.started!;
+    const marker=(client as unknown as {[key:symbol]:boolean|undefined})[Symbol.for('jetx.pool.checkout')];
+    if(typeof marker==='boolean')timing.poolFresh=marker;
+  }
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout = '5s'");
