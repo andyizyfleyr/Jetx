@@ -28,3 +28,15 @@ test('player transactions overlap different players, serialize same player and e
   releaseLegacy.resolve();await Promise.all([a,b]);assert.equal(await Promise.race([playerAfterLegacy.promise.then(()=>true),timeout(1500).then(()=>false)]),true);
  }finally{release.resolve();releaseLegacy.resolve();await Promise.allSettled(tasks);if(pool)await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('shared schedule locks overlap but still exclude a mode change',{skip:!url,timeout:10000},async()=>{
+ const pool=new Pool({connectionString:url,max:3}),a=await pool.connect(),b=await pool.connect(),c=await pool.connect();
+ try{
+  for(const client of [a,b,c])await client.query('BEGIN');
+  await a.query('SELECT pg_advisory_xact_lock_shared($1)',[194851277]);
+  assert.equal((await b.query('SELECT pg_try_advisory_xact_lock_shared($1) AS ok',[194851277])).rows[0].ok,true);
+  assert.equal((await c.query('SELECT pg_try_advisory_xact_lock($1) AS ok',[194851277])).rows[0].ok,false);
+  await a.query('COMMIT');await b.query('COMMIT');
+  assert.equal((await c.query('SELECT pg_try_advisory_xact_lock($1) AS ok',[194851277])).rows[0].ok,true);await c.query('COMMIT');
+ }finally{for(const client of [a,b,c]){try{await client.query('ROLLBACK');}catch{}client.release();}await pool.end();}
+});

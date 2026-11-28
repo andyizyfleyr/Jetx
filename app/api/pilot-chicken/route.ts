@@ -14,7 +14,7 @@ function fail(e:unknown){if(e instanceof TreasuryError && e.code==='AUTH_REQUIRE
 export async function GET(request:NextRequest){const start=performance.now(),timing:TransactionTiming={};try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
  const database=db();await ensureDemoSchema(database);const result=await withPlayerTreasuryTransaction(database,tx=>authenticatedPlayer(tx,request,token),(tx,player)=>chickenSnapshot(tx,player),timing);
- return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}`}});
+ return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}, pool;dur=${(timing.poolMs??0).toFixed(1)}, commun;dur=${(timing.rowMs??0).toFixed(1)}, joueur;dur=${(timing.playerMs??0).toFixed(1)}`}});
 }catch(e){return fail(e);}}
 export async function POST(request:NextRequest){
  const start=performance.now(),timing:TransactionTiming={};
@@ -27,6 +27,6 @@ export async function POST(request:NextRequest){
   if(body.kind==='start'&&Number.isSafeInteger(body.amount)&&difficulties.includes(body.difficulty)&&typeof body.free==='boolean') action={kind:'start',amount:body.amount,difficulty:body.difficulty,free:body.free};
   else if(body.kind==='next'||body.kind==='cash')action={kind:body.kind};else throw new TreasuryError('INVALID_ACTION');
   const database=db();await ensureDemoSchema(database);const result=await withPlayerTreasuryTransaction(database,tx=>authenticatedPlayer(tx,request,token),(tx,player)=>chickenAction(tx,player,id,action),timing);
-  return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}`}});
+  return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}, pool;dur=${(timing.poolMs??0).toFixed(1)}, commun;dur=${(timing.rowMs??0).toFixed(1)}, joueur;dur=${(timing.playerMs??0).toFixed(1)}`}});
  }catch(e){return fail(e);}
 }

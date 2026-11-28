@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { Pool } from 'pg';
 import { ensureDemoSchema } from '@/lib/treasury/schema';
-import { withTreasuryTransaction, TreasuryError, type TransactionTiming } from '@/lib/treasury/transactions';
+import { withPlayerTreasuryTransaction, TreasuryError, type TransactionTiming } from '@/lib/treasury/transactions';
 import { skyAction, skySnapshot } from '@/lib/treasury/skyjet';
 import { ensureScheduleReady, readScheduleLocked } from '@/lib/modeStore';
 import { authenticatedPlayer } from '@/lib/treasury/loadAuth';
@@ -12,11 +12,10 @@ function validOrigin(request:NextRequest){try{return new URL(request.headers.get
 function fail(e:unknown){if(e instanceof TreasuryError && e.code==='AUTH_REQUIRED')return NextResponse.json({error:'AUTH_REQUIRED'},{status:401,headers:{'Cache-Control':'no-store'}});if(e instanceof TreasuryError && /^(INVALID_|NO_ACTIVE|GAME_IN|INSUFFICIENT)/.test(e.code))return NextResponse.json({error:e.code},{status:409});console.error('SkyJet server unavailable',e instanceof Error?e.message:'unknown');return NextResponse.json({error:'UNAVAILABLE'},{status:503});}
 export async function GET(request:NextRequest){const start=performance.now(),timing:TransactionTiming={};try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
- await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{
-  const player=await authenticatedPlayer(tx,request,token);
-  const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');return {...await skySnapshot(tx,player,now,round),serverTime:now,rounds};
+ await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withPlayerTreasuryTransaction(database,tx=>authenticatedPlayer(tx,request,token),async(tx,player)=>{
+  const scheduleStart=performance.now();const {now,rounds}=await readScheduleLocked(tx);timing.scheduleMs=performance.now()-scheduleStart;const round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');return {...await skySnapshot(tx,player,now,round),serverTime:now,rounds};
  },timing);
- return NextResponse.json({...result,serverTime:Date.now()},{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}`}});
+ return NextResponse.json({...result,serverTime:Date.now()},{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}, pool;dur=${(timing.poolMs??0).toFixed(1)}, commun;dur=${(timing.rowMs??0).toFixed(1)}, joueur;dur=${(timing.playerMs??0).toFixed(1)}, calendrier;dur=${(timing.scheduleMs??0).toFixed(1)}`}});
 }catch(e){return fail(e);}}
 export async function POST(request:NextRequest){const start=performance.now(),timing:TransactionTiming={};if(!validOrigin(request))return NextResponse.json({error:'ORIGIN'},{status:403});try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
@@ -24,9 +23,8 @@ export async function POST(request:NextRequest){const start=performance.now(),ti
  type Action={kind:'place';slot:number;amount:number;autoTarget:number|null;expectedRoundId?:number}|{kind:'cancel'|'cash';slot:number};
  const parse=(input:Record<string,unknown>):Action=>{if(!Number.isInteger(input.slot))throw new TreasuryError('INVALID_ACTION');const slot=input.slot as number;if(input.kind==='place'&&Number.isSafeInteger(input.amount)&&(input.autoTarget===null||typeof input.autoTarget==='number')&&(input.expectedRoundId===undefined||Number.isSafeInteger(input.expectedRoundId)))return {kind:'place',slot,amount:input.amount as number,autoTarget:input.autoTarget as number|null,...(input.expectedRoundId===undefined?{}:{expectedRoundId:input.expectedRoundId as number})};if(input.kind==='cash'||input.kind==='cancel')return {kind:input.kind,slot};throw new TreasuryError('INVALID_ACTION');};
  const actions:Action[]=body.kind==='batch'&&Array.isArray(body.actions)&&body.actions.length>0&&body.actions.length<=2?body.actions.map(parse):[parse(body)];
- await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{
-  const player=await authenticatedPlayer(tx,request,token);
-  const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');
+ await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withPlayerTreasuryTransaction(database,tx=>authenticatedPlayer(tx,request,token),async(tx,player)=>{
+  const scheduleStart=performance.now();const {now,rounds}=await readScheduleLocked(tx);timing.scheduleMs=performance.now()-scheduleStart;const round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');
   const next=rounds.find(r=>r.id===round.id+1);
   if(body.kind!=='batch')return skyAction(tx,player,body.id,actions[0],round,now,next);
   const prior=await tx.query<{response:unknown;matches:boolean}>('SELECT response,request=$3::jsonb AS matches FROM demo_skyjet_actions WHERE player_id=$1 AND action_id=$2',[player,body.id,JSON.stringify(actions)]);
@@ -34,5 +32,5 @@ export async function POST(request:NextRequest){const start=performance.now(),ti
   let result:unknown;for(let i=0;i<actions.length;i++){const h=createHash('sha256').update(`${body.id}:${i}`).digest('hex');const child=`${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;result=await skyAction(tx,player,child,actions[i],round,now,next);}
   await tx.query('INSERT INTO demo_skyjet_actions(player_id,action_id,request,response) VALUES($1,$2,$3::jsonb,$4::jsonb)',[player,body.id,JSON.stringify(actions),JSON.stringify(result)]);return result;
  },timing);
- return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}`}});
+ return NextResponse.json(result,{headers:{'Cache-Control':'no-store','Server-Timing':`app;dur=${(performance.now()-start).toFixed(1)}, acquisition;dur=${(timing.acquireMs??0).toFixed(1)}, pool;dur=${(timing.poolMs??0).toFixed(1)}, commun;dur=${(timing.rowMs??0).toFixed(1)}, joueur;dur=${(timing.playerMs??0).toFixed(1)}, calendrier;dur=${(timing.scheduleMs??0).toFixed(1)}`}});
 }catch(e){return fail(e);}}
