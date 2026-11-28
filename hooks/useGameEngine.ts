@@ -69,21 +69,17 @@ export function useGameEngine() {
       lastRefresh = performance.now();
       const requestVersion = visibilityVersion;
       try {
-        // These independent requests run together. Clock latency is measured
-        // from the clock request alone, not from the wallet request before it.
-        const sky = refreshSky().then(()=>true,()=>false);
+        // One authoritative transaction supplies both the clock and wallet.
+        // Keep the existing latency adjustment; the server also validates every action.
         const before = performance.now();
-        const response = await fetch('/api/round', { cache: 'no-store', signal: controller.signal });
-        const data: { serverTime: number; rounds: SharedRound[] } = await response.json();
+        const data = await refreshSky(false,controller.signal);
         const after = performance.now();
-        serverReady=await sky;
-        if(!serverReady)useGame.setState({syncReady:false});
-        if (!response.ok) throw new Error('Clock request failed');
+        serverReady=true;
         if (stopped || requestVersion !== visibilityVersion || !Number.isFinite(data.serverTime) || !Array.isArray(data.rounds) || !data.rounds.length) return;
         if (document.visibilityState !== 'visible') return;
         const authoritativeRound = data.rounds.find(r => r.start <= data.serverTime && data.serverTime < r.end);
-        if (!authoritativeRound) return;
-        rounds = data.rounds; snapshotRoundId = authoritativeRound.id; serverAnchor = data.serverTime + (after - before) / 2; perfAnchor = after; needsSync = false;
+        if (!authoritativeRound || authoritativeRound.id !== data.usedRoundId) { needsSync = true; refreshQueued = true; return; }
+        rounds = data.rounds; snapshotRoundId = authoritativeRound.id; serverAnchor = data.serverTime + Math.min((after - before) / 2, 250); perfAnchor = after; needsSync = false;
         useGame.setState({ ping: Math.round(after - before) });
         syncNow();
       } catch {

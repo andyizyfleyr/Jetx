@@ -13,7 +13,7 @@ a=await req('/api/pilot-chicken',{kind:'start',id:randomUUID(),amount:500,diffic
 a=await req('/api/account',{action:'register',username:user,password});assert.equal(a.status,200);cookie=a.cookie;
 a=await req('/api/pilot-chicken');assert.equal(a.data.balance,30000);
 a=await req('/api/pilot-chicken',{kind:'start',id:randomUUID(),amount:500,difficulty:'Easy',free:false});assert.equal(a.data.balance,29500);
-a=await req('/api/skyjet');assert.equal(a.data.balance,29500);
+a=await req('/api/skyjet');assert.equal(a.data.balance,29500);assert.ok(Number.isFinite(a.data.serverTime));assert.ok(Array.isArray(a.data.rounds));assert.ok(a.data.rounds.some(r=>r.id===a.data.usedRoundId));assert.ok(a.data.rounds.some(r=>r.start<=a.data.serverTime&&a.data.serverTime<r.end));
 let b=await req('/api/account',{action:'login',username:user,password},'');assert.equal(b.status,200);let other=b.cookie;
 a=await req('/api/pilot-chicken',undefined,other);assert.equal(a.data.balance,29500);assert.equal(a.data.phase,'playing');
 a=await req('/api/pilot-chicken',{kind:'cash',id:randomUUID()},other);assert.equal(a.data.balance,30000);

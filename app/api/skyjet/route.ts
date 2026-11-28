@@ -14,9 +14,9 @@ export async function GET(request:NextRequest){try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
  await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{
   const {rows}=await tx.query<{player_id:string}>('SELECT s.player_id FROM demo_sessions s JOIN demo_accounts a ON a.player_id=s.player_id WHERE s.token_hash=$1',[hash(token)]);
-  if(!rows[0])throw new TreasuryError('AUTH_REQUIRED');const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');return skySnapshot(tx,rows[0].player_id,now,round);
+  if(!rows[0])throw new TreasuryError('AUTH_REQUIRED');const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');return {...await skySnapshot(tx,rows[0].player_id,now,round),serverTime:now,rounds};
  });
- return NextResponse.json(result,{headers:{'Cache-Control':'no-store'}});
+ return NextResponse.json({...result,serverTime:Date.now()},{headers:{'Cache-Control':'no-store'}});
 }catch(e){return fail(e);}}
 export async function POST(request:NextRequest){if(!validOrigin(request))return NextResponse.json({error:'ORIGIN'},{status:403});try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
