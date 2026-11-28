@@ -6,7 +6,7 @@ import { createDemoWallet, openWager, finishWager } from './wallet';
 import { TreasuryError } from './transactions';
 
 type Bet = {bet_id:string;player_id:string;slot:number;round_id:string;flight_start:number;crash_at:number;crash:number;cap_payout:string;auto_target:number|null;stake:string;status:string};
-type Action = {kind:'place';slot:number;amount:number;autoTarget:number|null} | {kind:'cancel'|'cash';slot:number};
+type Action = {kind:'place';slot:number;amount:number;autoTarget:number|null;expectedRoundId?:number} | {kind:'cancel'|'cash';slot:number};
 async function openBets(tx:PoolClient,playerId?:string){return (await tx.query<Bet>(`SELECT b.*,w.stake FROM demo_skyjet_bets b JOIN demo_wagers w ON w.bet_id=b.bet_id WHERE b.status='open' ${playerId?'AND b.player_id=$1':''} ORDER BY b.created_at`,playerId?[playerId]:[])).rows;}
 // Resolve caps, auto cashouts and crashes for every player, even disconnected ones.
 // Called under the shared treasury lock before any account operation.
@@ -33,7 +33,7 @@ async function snapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRo
 export async function skySnapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound){await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now);return snapshot(tx,playerId,now,round);}
 export async function skyAction(tx:PoolClient,playerId:string,actionId:string,action:Action,round:SharedRound,now:number,next?:SharedRound){
  const prior=await tx.query<{request:Action;response:unknown}>('SELECT request,response FROM demo_skyjet_actions WHERE player_id=$1 AND action_id=$2',[playerId,actionId]);
- if(prior.rows[0]){const a=prior.rows[0].request;if(a.kind!==action.kind||a.slot!==action.slot||(a.kind==='place'&&action.kind==='place'&&(a.amount!==action.amount||a.autoTarget!==action.autoTarget)))throw new TreasuryError('IDEMPOTENCY_CONFLICT');return prior.rows[0].response;}
+ if(prior.rows[0]){const a=prior.rows[0].request;if(a.kind!==action.kind||a.slot!==action.slot||(a.kind==='place'&&action.kind==='place'&&(a.amount!==action.amount||a.autoTarget!==action.autoTarget||a.expectedRoundId!==action.expectedRoundId)))throw new TreasuryError('IDEMPOTENCY_CONFLICT');return prior.rows[0].response;}
  await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now);
  if(!Number.isInteger(action.slot)||action.slot<0||action.slot>1)throw new TreasuryError('INVALID_SLOT');
  const bet=(await openBets(tx,playerId)).find(b=>b.slot===action.slot);
@@ -41,7 +41,7 @@ export async function skyAction(tx:PoolClient,playerId:string,actionId:string,ac
   if(bet)throw new TreasuryError('GAME_IN_PROGRESS');
   if(now<round.start||now>=round.end)throw new TreasuryError('INVALID_ROUND');
   const targetRound=now<round.flightStart ? round : next;
-  if(!targetRound || targetRound.id!==round.id+1 && targetRound.id!==round.id)throw new TreasuryError('INVALID_ROUND');
+  if(!targetRound || targetRound.id!==round.id+1 && targetRound.id!==round.id || action.expectedRoundId!==undefined && targetRound.id!==action.expectedRoundId)throw new TreasuryError('INVALID_ROUND');
   if(now>=round.flightStart && now<round.crashAt){
    const used=await tx.query("SELECT 1 FROM demo_skyjet_bets WHERE player_id=$1 AND slot=$2 AND round_id=$3 AND status<>'cancelled' LIMIT 1",[playerId,action.slot,round.id]);
    if(used.rowCount)throw new TreasuryError('GAME_IN_PROGRESS');
