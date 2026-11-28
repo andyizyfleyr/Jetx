@@ -5,16 +5,16 @@ import { ensureDemoSchema } from '@/lib/treasury/schema';
 import { withTreasuryTransaction, TreasuryError } from '@/lib/treasury/transactions';
 import { skyAction, skySnapshot } from '@/lib/treasury/skyjet';
 import { ensureScheduleReady, readScheduleLocked } from '@/lib/modeStore';
+import { authenticatedPlayer } from '@/lib/treasury/loadAuth';
 const name='chicken_session';let pool:Pool|undefined;
 function db(){if(!process.env.DATABASE_URL)throw new TreasuryError('UNAVAILABLE');return pool??=new Pool({connectionString:process.env.DATABASE_URL,max:3,connectionTimeoutMillis:5000,idleTimeoutMillis:10000});}
-const hash=(token:string)=>createHash('sha256').update(token).digest('hex');
 function validOrigin(request:NextRequest){try{return new URL(request.headers.get('origin')||request.headers.get('referer')||'').host===(request.headers.get('x-forwarded-host')||request.headers.get('host'));}catch{return false;}}
 function fail(e:unknown){if(e instanceof TreasuryError && e.code==='AUTH_REQUIRED')return NextResponse.json({error:'AUTH_REQUIRED'},{status:401,headers:{'Cache-Control':'no-store'}});if(e instanceof TreasuryError && /^(INVALID_|NO_ACTIVE|GAME_IN|INSUFFICIENT)/.test(e.code))return NextResponse.json({error:e.code},{status:409});console.error('SkyJet server unavailable',e instanceof Error?e.message:'unknown');return NextResponse.json({error:'UNAVAILABLE'},{status:503});}
 export async function GET(request:NextRequest){try{
  const token=request.cookies.get(name)?.value;if(!token||!/^[a-f0-9]{64}$/.test(token))throw new TreasuryError('AUTH_REQUIRED');
  await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{
-  const {rows}=await tx.query<{player_id:string}>('SELECT s.player_id FROM demo_sessions s JOIN demo_accounts a ON a.player_id=s.player_id WHERE s.token_hash=$1',[hash(token)]);
-  if(!rows[0])throw new TreasuryError('AUTH_REQUIRED');const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');return {...await skySnapshot(tx,rows[0].player_id,now,round),serverTime:now,rounds};
+  const player=await authenticatedPlayer(tx,request,token);
+  const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');return {...await skySnapshot(tx,player,now,round),serverTime:now,rounds};
  });
  return NextResponse.json({...result,serverTime:Date.now()},{headers:{'Cache-Control':'no-store'}});
 }catch(e){return fail(e);}}
@@ -25,7 +25,7 @@ export async function POST(request:NextRequest){if(!validOrigin(request))return 
  const parse=(input:Record<string,unknown>):Action=>{if(!Number.isInteger(input.slot))throw new TreasuryError('INVALID_ACTION');const slot=input.slot as number;if(input.kind==='place'&&Number.isSafeInteger(input.amount)&&(input.autoTarget===null||typeof input.autoTarget==='number')&&(input.expectedRoundId===undefined||Number.isSafeInteger(input.expectedRoundId)))return {kind:'place',slot,amount:input.amount as number,autoTarget:input.autoTarget as number|null,...(input.expectedRoundId===undefined?{}:{expectedRoundId:input.expectedRoundId as number})};if(input.kind==='cash'||input.kind==='cancel')return {kind:input.kind,slot};throw new TreasuryError('INVALID_ACTION');};
  const actions:Action[]=body.kind==='batch'&&Array.isArray(body.actions)&&body.actions.length>0&&body.actions.length<=2?body.actions.map(parse):[parse(body)];
  await ensureScheduleReady();const database=db();await ensureDemoSchema(database);const result=await withTreasuryTransaction(database,async tx=>{
-  const {rows}=await tx.query<{player_id:string}>('SELECT s.player_id FROM demo_sessions s JOIN demo_accounts a ON a.player_id=s.player_id WHERE s.token_hash=$1',[hash(token)]);if(!rows[0])throw new TreasuryError('AUTH_REQUIRED');const player=rows[0].player_id;
+  const player=await authenticatedPlayer(tx,request,token);
   const {now,rounds}=await readScheduleLocked(tx),round=rounds.find(r=>r.start<=now&&now<r.end);if(!round)throw new TreasuryError('INVALID_ROUND');
   const next=rounds.find(r=>r.id===round.id+1);
   if(body.kind!=='batch')return skyAction(tx,player,body.id,actions[0],round,now,next);

@@ -1,0 +1,94 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+import Link from 'next/link';
+import './style.css';
+
+type Metrics={count:number;bad:number;conflict:number;times:number[];codes:Record<string,number>};
+type Stage={players:number;complete:boolean;sky:Metrics;chicken:Metrics};
+type Player={token:string;game:'sky'|'chicken'};
+type Data={error?:string;serverTime?:number;rounds?:{id:number;start:number;end:number;flightStart:number;crashAt:number}[];bets?:unknown[];balance?:number;usedRoundId?:number;usedSlots?:number[];phase?:string;step?:number};
+const delay=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
+const empty=():Metrics=>({count:0,bad:0,conflict:0,times:[],codes:{}});
+function p95(m:Metrics){if(!m.times.length)return '—';const a=[...m.times].sort((x,y)=>x-y);return `${Math.round(a[Math.floor((a.length-1)*.95)])} ms`;}
+const steps=[10,25,50,100,250,500,1000];
+export default function LoadTestPage(){
+ const [auth,setAuth]=useState<'loading'|'allowed'|'denied'|'error'>('loading');
+ const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false);
+ const stopRef=useRef(false),runRef=useRef<string|null>(null),abortRef=useRef<AbortController|null>(null);
+ useEffect(()=>{let alive=true;fetch('/api/load-test',{cache:'no-store'}).then(r=>{if(alive)setAuth(r.ok?'allowed':r.status===401?'denied':'error');}).catch(()=>{if(alive)setAuth('error');});return()=>{alive=false;stopRef.current=true;abortRef.current?.abort();if(runRef.current)navigator.sendBeacon('/api/load-test',new Blob([JSON.stringify({kind:'stop',runId:runRef.current})],{type:'application/json'}));};},[]);
+ async function control(body:Record<string,unknown>){const r=await fetch('/api/load-test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Error(data.error||'UNAVAILABLE');return data;}
+ async function reset(){try{await control({kind:'reset'});setActiveRun(false);setMessage('Ancien test arrêté. Tu peux en lancer un nouveau.');}catch{setMessage('Impossible d’arrêter l’ancien test.');}}
+ async function run(){
+  if(running||!confirmed)return;setRunning(true);setMessage('');setResults([]);setActiveRun(false);stopRef.current=false;
+  const abort=new AbortController();abortRef.current=abort;let id:string|null=null,reason='',current:Stage|null=null;
+  const players:Player[]=[],workers:Promise<void>[]=[],completed:Stage[]=[],recent:boolean[]=[];
+  const halt=(why:string)=>{if(!stopRef.current){reason=why;stopRef.current=true;abort.abort();}};
+  async function request(player:Player,body?:Record<string,unknown>){
+   const start=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort(),timeout=window.setTimeout(()=>ctrl.abort(),12000);
+   abort.signal.addEventListener('abort',onAbort,{once:true});if(abort.signal.aborted)ctrl.abort();
+   let status=0,data:Data={};
+   try{const response=await fetch(player.game==='sky'?'/api/skyjet':'/api/pilot-chicken',{method:body?'POST':'GET',headers:{'x-load-player':player.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ctrl.signal,referrerPolicy:'same-origin',cache:'no-store'});status=response.status;data=await response.json();}catch{}finally{clearTimeout(timeout);abort.signal.removeEventListener('abort',onAbort);}
+   if(!stopRef.current){
+    const bad=status===0||status===429||status>=500||(status>=400&&status!==409),code=status===409?`409 ${typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?data.error:''}`:String(status||'réseau');
+    if(current){const metric=player.game==='sky'?current.sky:current.chicken;metric.count++;if(bad)metric.bad++;if(status===409)metric.conflict++;metric.times.push(performance.now()-start);metric.codes[code]=(metric.codes[code]||0)+1;}
+    recent.push(bad);if(recent.length>50)recent.shift();
+    if(status===401)halt('Session expirée ou accès refusé.');else if(recent.length>=20&&recent.filter(Boolean).length/recent.length>=.10)halt('Arrêt automatique : trop d’erreurs ou délais dépassés.');
+   }
+   return {status,data};
+  }
+  async function worker(player:Player){
+   await delay(Math.random()*1000);
+   while(!stopRef.current){
+    const start=Date.now(),r=await request(player);if(stopRef.current)break;
+    if(r.status===200){let action:Record<string,unknown>|undefined;const d=r.data;
+     if(player.game==='sky'){
+      const now=d.serverTime,round=d.rounds?.find(x=>now!==undefined&&x.start<=now&&now<x.end);
+      const used=round&&now!==undefined&&now>=round.flightStart&&now<round.crashAt&&d.usedRoundId===round.id&&d.usedSlots?.includes(0);
+      if(round&&now!==undefined&&Array.isArray(d.bets)&&!d.bets.length&&!used&&(d.balance??0)>=200)action={kind:'place',id:crypto.randomUUID(),slot:0,amount:20000,autoTarget:1.01,expectedRoundId:now<round.flightStart?round.id:round.id+1};
+     }else if(d.phase==='playing')action={kind:(d.step??0)>0?'cash':'next',id:crypto.randomUUID()};
+     else if(['idle','won','lost'].includes(d.phase||'')&&(d.balance??0)>=500)action={kind:'start',id:crypto.randomUUID(),amount:500,difficulty:'Easy',free:false};
+     if(action)await request(player,action);
+    }
+    await delay(Math.max(0,(player.game==='sky'?3000:4000)+(Math.random()-.5)*400-(Date.now()-start)));
+   }
+  }
+  try{
+   const started=await control({kind:'start'});id=started.runId;runRef.current=id;
+   if(stopRef.current)return;
+   for(const target of steps.filter(x=>x<=max)){
+    setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
+    while(players.length<target&&!stopRef.current){
+     const data=await control({kind:'add',runId:id,count:Math.min(25,target-players.length)});
+     if(!Array.isArray(data.tokens))throw Error('INVALID_RESPONSE');
+     for(const token of data.tokens){const p:Player={token,game:players.length%2?'chicken':'sky'};players.push(p);workers.push(worker(p));}
+     setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
+    }
+    if(stopRef.current)break;
+    recent.length=0;current={players:target,complete:false,sky:empty(),chicken:empty()};
+    const until=Date.now()+seconds*1000;
+    while(!stopRef.current&&Date.now()<until){setLive(`${target} joueurs simulés • ${Math.ceil((until-Date.now())/1000)} s restantes`);await delay(500);}
+    current.complete=!stopRef.current;completed.push(current);setResults([...completed]);current=null;
+    if(stopRef.current)break;
+   }
+   if(!stopRef.current)reason='Test terminé.';
+  }catch(e){const code=e instanceof Error?e.message:'UNAVAILABLE';if(code==='ACTIVE_RUN'){setActiveRun(true);reason='Un test est déjà actif ou n’a pas été arrêté après fermeture.';}else if(!stopRef.current)reason='Impossible de poursuivre le test. Vérifie ta connexion et réessaie.';}
+  finally{
+   stopRef.current=true;abort.abort();await Promise.allSettled(workers);
+   if(id){try{await control({kind:'stop',runId:id});}catch{reason+=' Les sessions expireront automatiquement après 30 minutes.';}}
+   runRef.current=null;abortRef.current=null;setRunning(false);setLive('');setMessage(reason||'Test arrêté.');
+  }
+ }
+ function stop(){stopRef.current=true;abortRef.current?.abort();setMessage('Arrêt en cours…');}
+ async function share(){const text=results.map(r=>`${r.players} joueurs : SkyJet ${r.sky.count} requêtes, p95 ${p95(r.sky)}, erreurs ${r.sky.bad}, refus ${r.sky.conflict} ; Chicken ${r.chicken.count} requêtes, p95 ${p95(r.chicken)}, erreurs ${r.chicken.bad}, refus ${r.chicken.conflict}${r.complete?'':' (interrompu)'}`).join('\n');try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}}
+ return <main className="load-page"><header><Link href="/">← Retour</Link><span>SKYJET · PILOT CHICKEN</span><h1>Test de charge</h1></header>
+ {auth==='loading'?<p>Vérification du compte…</p>:auth==='error'?<section><p>Le service est indisponible. Réessaie plus tard.</p></section>:auth==='denied'?<section><p>Cette page est réservée au compte autorisé. Connecte-toi avec <strong>andyizyfleur</strong>.</p><Link className="load-link" href="/compte">Ouvrir mon compte</Link></section>:<>
+ <section><p className="load-warning"><strong>Attention :</strong> ce test utilise les vrais serveurs et peut ralentir les joueurs ou augmenter la consommation Vercel/Neon. Les données des parties simulées restent en base.</p><p>Garde cette page ouverte pendant le test. Les joueurs sont simulés par ton téléphone, pas par 1 000 navigateurs indépendants.</p>
+ <label>Nombre maximal de joueurs<select value={max} disabled={running} onChange={e=>setMax(Number(e.target.value))}>{steps.map(n=><option key={n} value={n}>{n} joueurs</option>)}</select></label>
+ <label>Durée par palier<select value={seconds} disabled={running} onChange={e=>setSeconds(Number(e.target.value))}><option value={30}>30 secondes</option><option value={60}>1 minute</option><option value={120}>2 minutes</option></select></label>
+ <label className="load-check"><input type="checkbox" checked={confirmed} disabled={running} onChange={e=>setConfirmed(e.target.checked)}/>Je comprends les risques et je veux lancer le test sur le site.</label>
+ {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>Lancer progressivement</button>}
+ {activeRun&&<button className="load-secondary" onClick={()=>void reset()}>Arrêter l’ancien test</button>}
+ <p role="status" className="load-status">{live||message}</p></section>
+ {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.players} joueurs {r.complete?'':'· interrompu'}</h3><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le test ne vérifie pas directement les soldes en base ni la fluidité graphique. Les délais incluent la connexion de ton téléphone.</p></section>}
+ </>}</main>;
+}
