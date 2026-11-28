@@ -25,7 +25,7 @@ export default function BetCard({ bet, index, amount, setAmount }: { bet: Bet; i
     if (value > balance) { setError('Solde insuffisant'); return; }
     void skyCommand('place',index,value); setError('');
   };
-  return <motion.div initial={false} animate={{ opacity: 1 }} className={`bet-card ${bet.status} ${invalid && status === 'empty' ? 'invalid-bet' : ''}`}>
+  return <motion.div initial={false} animate={{ opacity: 1 }} className={`bet-card ${status} ${invalid && status === 'empty' ? 'invalid-bet' : ''}`}>
     {status === 'empty' ? <>
       <span className="sr-only" aria-live="polite">{bet.result ? (bet.result.type === 'won' ? `Gain encaissé : ${money(bet.result.amount)} ₣` : 'Mise perdue') : ''}</span>
       <div className="amount-control">
