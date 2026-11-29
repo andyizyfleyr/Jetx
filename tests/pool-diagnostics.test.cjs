@@ -12,7 +12,6 @@ test('connection failures are classified without exposing database errors',async
 test('records whether a checked-out connection is new or reused',async()=>{
  for(const fresh of [true,false]){const timing={},client={query:async()=>({rowCount:1}),release(){},[Symbol.for('jetx.pool.checkout')]:fresh};await withTreasuryTransaction({connect:async()=>client},async()=>{},timing);assert.equal(timing.poolFresh,fresh);}
 });
-test.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
 
 test('rollback failure preserves the original error and discards the connection',async()=>{
  const timing={},original=Object.assign(Error('private original'),{code:'42P01'});let releaseCount=0,releaseArg;
@@ -20,3 +19,12 @@ test('rollback failure preserves the original error and discards the connection'
  await assert.rejects(withTreasuryTransaction({connect:async()=>client},async()=>{timing.phase='SNAPSHOT_READ';throw original;},timing),e=>e===original);
  assert.equal(timing.rollbackFailed,true);assert.equal(timing.phase,'SNAPSHOT_READ');assert.equal(releaseCount,1);assert.equal(releaseArg,true);
 });
+
+test('connection holding and repeated phases are measured without affecting release',async()=>{
+ const {markPhase}=require(path.join(dir,'transactions.cjs'));const timing={};let released=0;
+ const client={query:async q=>q.startsWith('SELECT id')?{rowCount:1}:{},release(){released++}};
+ await withTreasuryTransaction({connect:async()=>client},async()=>{markPhase(timing,'WALLET_INIT');await new Promise(r=>setTimeout(r,5));markPhase(timing,'ACTION');markPhase(timing,'WALLET_INIT');},timing);
+ assert.ok(timing.holdMs>=5);assert.ok(timing.phaseMs.WALLET_INIT>=5);assert.ok(timing.phaseMs.COMMIT>=0);assert.equal(released,1);
+});
+
+test.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

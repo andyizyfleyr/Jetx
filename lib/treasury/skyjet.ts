@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { SharedRound } from '../sharedRounds';
 import { createDemoWallet, openWager, finishWager } from './wallet';
-import { TreasuryError, type TransactionTiming } from './transactions';
+import { TreasuryError, markPhase, type TransactionTiming } from './transactions';
 
 type Bet = {bet_id:string;player_id:string;slot:number;round_id:string;flight_start:number;crash_at:number;crash:number;cap_payout:string;auto_target:number|null;stake:string;status:string};
 type Action = {kind:'place';slot:number;amount:number;autoTarget:number|null;expectedRoundId?:number} | {kind:'cancel'|'cash';slot:number};
@@ -12,7 +12,7 @@ async function openBets(tx:PoolClient,playerId?:string){return (await tx.query<B
 // first, so an automatic payout always takes precedence over a manual action.
 // Other disconnected players are settled opportunistically, in small batches.
 async function settleDue(tx:PoolClient,now:number,playerId:string,timing?:TransactionTiming){
- if(timing)timing.phase='SETTLEMENT_CLAIM';
+ markPhase(timing,'SETTLEMENT_CLAIM');
  const query=`SELECT b.*,w.stake FROM demo_skyjet_bets b
   JOIN demo_wagers w ON w.bet_id=b.bet_id
   WHERE b.status='open' AND (
@@ -35,7 +35,7 @@ async function settleDue(tx:PoolClient,now:number,playerId:string,timing?:Transa
  // order would deadlock. Row locks and try-locks prevent duplicate settlement.
  let available:Bet[]=[];
  if(others.length){
-  if(timing)timing.phase='SETTLEMENT_LOCK';
+  markPhase(timing,'SETTLEMENT_LOCK');
   const ids=[...new Set(others.map(b=>b.player_id))].sort();
   const locks=await tx.query<{player_id:string;locked:boolean}>(`SELECT player_id,pg_try_advisory_xact_lock(hashtextextended(player_id::text,80283719)) AS locked FROM unnest($1::uuid[]) AS player_id`,[ids]);
   const acquired=new Set(locks.rows.filter(row=>row.locked).map(row=>row.player_id));
@@ -57,7 +57,7 @@ async function settleDue(tx:PoolClient,now:number,playerId:string,timing?:Transa
  // One set-based operation replaces many database round trips while retaining
  // player and bet locks with one ledger entry per bet. The running balance is
  // computed in deterministic input order when a player has multiple payouts.
- if(timing)timing.phase='SETTLEMENT_APPLY';
+ markPhase(timing,'SETTLEMENT_APPLY');
  const result=await tx.query<{wagers:string;wallets:string;bets:string;events:string}>(`
   WITH items AS MATERIALIZED (
    SELECT x.ord, (x.item->>'betId')::uuid bet_id,(x.item->>'playerId')::uuid player_id,
@@ -88,7 +88,7 @@ async function settleDue(tx:PoolClient,now:number,playerId:string,timing?:Transa
  if(Number(counts.wagers)!==settlements.length || Number(counts.bets)!==settlements.length || Number(counts.events)!==settlements.length || Number(counts.wallets)!==players)throw new TreasuryError('INVALID_SETTLEMENT');
 }
 async function snapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound,timing?:TransactionTiming){
- if(timing)timing.phase='SNAPSHOT_READ';
+ markPhase(timing,'SNAPSHOT_READ');
  // All four independent reads use one snapshot and one database round trip.
  const result=await tx.query<{balance:string;bets:Bet[];used:{slot:number}[];settled:{slot:number;payout:string;stake:string}[]}>(`SELECT sw.balance::text AS balance,
   COALESCE((SELECT json_agg(json_build_object('slot',b.slot,'stake',w.stake::text,'round_id',b.round_id::text,'flight_start',b.flight_start,'cap_payout',b.cap_payout::text) ORDER BY b.created_at)
@@ -101,13 +101,13 @@ async function snapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRo
  const results=row.settled.map(r=>({slot:r.slot,roundId:round!.id,type:Number(r.payout)>0?'won':'lost',amount:Number(Number(r.payout)>0?r.payout:r.stake)/100}));
  return {balance:Number(row.balance)/100,bets,usedRoundId:round?.id??null,usedSlots:row.used.map(r=>r.slot),results};
 }
-export async function skySnapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound,timing?:TransactionTiming){if(timing)timing.phase='WALLET_INIT';await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId,timing);return snapshot(tx,playerId,now,round,timing);}
+export async function skySnapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound,timing?:TransactionTiming){markPhase(timing,'WALLET_INIT');await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId,timing);return snapshot(tx,playerId,now,round,timing);}
 export async function skyAction(tx:PoolClient,playerId:string,actionId:string,action:Action,round:SharedRound,now:number,next?:SharedRound,timing?:TransactionTiming){
- if(timing)timing.phase='ACTION_PRIOR';
+ markPhase(timing,'ACTION_PRIOR');
  const prior=await tx.query<{request:Action;response:unknown}>('SELECT request,response FROM demo_skyjet_actions WHERE player_id=$1 AND action_id=$2',[playerId,actionId]);
  if(prior.rows[0]){const a=prior.rows[0].request;if(a.kind!==action.kind||a.slot!==action.slot||(a.kind==='place'&&action.kind==='place'&&(a.amount!==action.amount||a.autoTarget!==action.autoTarget||a.expectedRoundId!==action.expectedRoundId)))throw new TreasuryError('IDEMPOTENCY_CONFLICT');return prior.rows[0].response;}
- if(timing)timing.phase='WALLET_INIT';await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId,timing);
- if(timing)timing.phase='ACTION';
+ markPhase(timing,'WALLET_INIT');await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId,timing);
+ markPhase(timing,'ACTION');
  if(!Number.isInteger(action.slot)||action.slot<0||action.slot>1)throw new TreasuryError('INVALID_SLOT');
  const bet=(await openBets(tx,playerId)).find(b=>b.slot===action.slot);
  if(action.kind==='place'){
@@ -137,7 +137,7 @@ export async function skyAction(tx:PoolClient,playerId:string,actionId:string,ac
   }else throw new TreasuryError('INVALID_ACTION');
  }
  const response=await snapshot(tx,playerId,now,round,timing);
- if(timing)timing.phase='ACTION_SAVE';
+ markPhase(timing,'ACTION_SAVE');
  await tx.query('INSERT INTO demo_skyjet_actions(player_id,action_id,request,response) VALUES($1,$2,$3::jsonb,$4::jsonb)',[playerId,actionId,JSON.stringify(action),JSON.stringify(response)]);
  return response;
 }
