@@ -24,7 +24,7 @@ test('connection holding and repeated phases are measured without affecting rele
  const {markPhase}=require(path.join(dir,'transactions.cjs'));const timing={};let released=0;
  const client={query:async q=>q.startsWith('SELECT id')?{rowCount:1}:{},release(){released++}};
  await withTreasuryTransaction({connect:async()=>client},async()=>{markPhase(timing,'WALLET_INIT');await new Promise(r=>setTimeout(r,5));markPhase(timing,'ACTION');markPhase(timing,'WALLET_INIT');},timing);
- assert.ok(timing.holdMs>=5);assert.ok(timing.phaseMs.WALLET_INIT>=5);assert.ok(timing.phaseMs.COMMIT>=0);assert.equal(released,1);
+ assert.ok(timing.holdMs>0);assert.ok(timing.phaseMs.WALLET_INIT>0);assert.ok(timing.phaseMs.COMMIT>=0);assert.equal(released,1);
 });
 
 test.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

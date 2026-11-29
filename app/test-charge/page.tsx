@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import Link from 'next/link';
 import {emptySite,siteSummary,percentileMs,type SiteMetrics} from '@/lib/load-test/report';
+import {targetAfterFlight,targetEnded} from '@/lib/load-test/round';
 import './style.css';
 
 type ActionCounts={count:number;accepted:number;refused:number;failed:number;times:number[]};
@@ -21,6 +22,7 @@ const steps=[10,25,50,100,250,500,1000];
 export default function LoadTestPage(){
  const [auth,setAuth]=useState<'loading'|'allowed'|'denied'|'error'>('loading');
  const [game,setGame]=useState<GameSelection>('both');
+ const [singleRound,setSingleRound]=useState(false);
  const [startAt,setStartAt]=useState(10);
  const [database,setDatabase]=useState<{kind:'neon_pooler'|'neon_direct'|'other';max:number}|null>(null);
  const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false),[stopReason,setStopReason]=useState(''),[stopPosition,setStopPosition]=useState('');
@@ -38,6 +40,7 @@ export default function LoadTestPage(){
   const abort=new AbortController();abortRef.current=abort;let id:string|null=null,reason='',current:Stage|null=null;
   const previousResults=results,series=(previousResults.at(-1)?.series??0)+1;
   const players:Player[]=[],workers:Promise<void>[]=[],completed:Stage[]=[],recent:boolean[]=[],baseline:number[]=[];
+  let roundId:number|undefined,attempted=0;
   const halt=(why:string)=>{if(!stopRef.current){reason=why;stopRef.current=true;abort.abort();}};
   async function request(player:Player,body?:Record<string,unknown>){
    const start=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort();let timedOut=false;const timeout=window.setTimeout(()=>{timedOut=true;ctrl.abort();},12000);
@@ -92,7 +95,41 @@ export default function LoadTestPage(){
    for(let i=0;i<3&&!stopRef.current;i++){const sample=await probe();if(sample.ok)baseline.push(sample.ms);}
    if(stopRef.current)return;
    workers.push(probeLoop());
-   for(const target of steps.filter(x=>x>=startAt&&x<=max)){
+   if(singleRound&&game==='sky'){
+    const target=max;
+    current={series,players:target,created:0,phase:'préparation',complete:false,game,sky:empty(),chicken:empty(),site:emptySite(),baseline:[...baseline]};
+    while(players.length<target&&!stopRef.current){
+     setLive(`Préparation : ${players.length}/${target} joueurs. Aucune mise envoyée.`);
+     const count=Math.min(25,target-players.length),data=await control({kind:'add',runId:id,count});
+     if(!Array.isArray(data.tokens)||data.tokens.length!==count||data.tokens.some(token=>typeof token!=='string'))throw Error('réponse invalide');
+     for(const token of data.tokens)players.push({token,game:'sky'});
+     current.created=players.length;
+    }
+    if(!stopRef.current){
+     current={series,players:target,created:players.length,phase:'palier',complete:false,game,sky:empty(),chicken:empty(),site:emptySite(),baseline:[...baseline]};
+     // Read only the active round's ID and phase. Never use or expose a future outcome.
+     async function activeRound(){
+      const ctrl=new AbortController(),onAbort=()=>ctrl.abort(),timer=window.setTimeout(()=>ctrl.abort(),8000);
+      abort.signal.addEventListener('abort',onAbort,{once:true});if(abort.signal.aborted)ctrl.abort();
+      try{const response=await fetch('/api/round',{cache:'no-store',signal:ctrl.signal});if(!response.ok)throw Error('calendrier indisponible');const data=await response.json() as Data;const now=data.serverTime,round=data.rounds?.find(r=>typeof now==='number'&&r.start<=now&&now<r.end);if(!round||typeof now!=='number'||!Number.isSafeInteger(round.id))throw Error('calendrier invalide');return {id:round.id,inFlight:now>=round.flightStart};}
+      finally{clearTimeout(timer);abort.signal.removeEventListener('abort',onAbort);}
+     }
+     const deadline=Date.now()+5*60*1000;let active:Awaited<ReturnType<typeof activeRound>>|undefined;
+     setLive('En attente du vol actuel pour choisir la prochaine manche…');
+     while(!stopRef.current&&Date.now()<deadline){active=await activeRound();if(targetAfterFlight(active)!==undefined)break;await delay(300);}
+     if(!stopRef.current&&active&&targetAfterFlight(active)!==undefined){
+      roundId=targetAfterFlight(active)!;current.detail=`Manche ciblée n° ${roundId} : une mise au maximum par joueur.`;
+      setLive(`Manche ciblée n° ${roundId} : envoi des mises…`);
+      const actions=players.map(player=>{attempted++;return request(player,{kind:'place',id:crypto.randomUUID(),slot:0,amount:20000,autoTarget:1.01,expectedRoundId:roundId});});
+      while(!stopRef.current&&Date.now()<deadline){active=await activeRound();if(targetEnded(active.id,roundId))break;setLive(`Manche ciblée n° ${roundId} : attente de sa fin…`);await delay(1000);}
+      if(!stopRef.current&&active&&targetEnded(active.id,roundId)){
+       setLive('Manche terminée ; attente des réponses en cours…');await Promise.allSettled(actions);
+       if(!stopRef.current){current.complete=true;reason='Manche ciblée terminée.';}
+      }else if(!stopRef.current)halt('Arrêt : durée maximale de 5 minutes atteinte.');
+      await Promise.allSettled(actions);
+     }else if(!stopRef.current)halt('Arrêt : impossible de choisir une manche dans les 5 minutes.');
+    }
+   }else for(const target of steps.filter(x=>x>=startAt&&x<=max)){
     recent.length=0;current={series,players:target,created:players.length,phase:'préparation',complete:false,game,sky:empty(),chicken:empty(),site:emptySite(),baseline:[...baseline]};
     setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
     while(players.length<target&&!stopRef.current){
@@ -109,11 +146,11 @@ export default function LoadTestPage(){
     current.complete=!stopRef.current;completed.push(current);setResults([...previousResults,...completed]);current=null;
     if(stopRef.current)break;
    }
-   if(!stopRef.current)reason='Test terminé.';
+   if(!stopRef.current&&!reason)reason='Test terminé.';
   }catch(e){const code=e instanceof Error?e.message:'indisponible';if(code==='ACTIVE_RUN'){setActiveRun(true);reason='Un test est déjà actif ou n’a pas été arrêté après fermeture.';}else if(!stopRef.current){reason=`Impossible de poursuivre le test : ${code}.`;if(current)current.detail=`Création des sessions : ${code}`;}}
   finally{
    stopRef.current=true;abort.abort();await Promise.allSettled(workers);
-   if(current){completed.push(current);setResults([...previousResults,...completed]);current=null;}
+   if(current){if(roundId!==undefined)current.detail=`Manche ciblée n° ${roundId} · ${attempted} mises lancées · ${current.sky.actions.count} réponses mesurées ; les délais dépassés ou requêtes annulées peuvent avoir été traités par le serveur.`;completed.push(current);setResults([...previousResults,...completed]);current=null;}
    const last=completed.at(-1);const position=last?`${last.complete?'Dernier palier terminé':'Arrêt au palier'} : ${last.players} joueurs${last.phase==='préparation'?` (préparation, ${players.length} activés)`:` (${players.length} activés)`}.`:`Arrêt avant le premier palier : ${players.length} joueurs activés.`;
    setStopPosition(position);
    if(id){try{await control({kind:'stop',runId:id});}catch{reason+=' Les sessions expireront automatiquement après 30 minutes.';}}
@@ -130,15 +167,17 @@ export default function LoadTestPage(){
  return <main className="load-page"><header><Link href="/">← Retour</Link><span>SKYJET · PILOT CHICKEN</span><h1>Test de charge</h1></header>
  {auth==='loading'?<p>Vérification du compte…</p>:auth==='error'?<section><p>Le service est indisponible. Réessaie plus tard.</p></section>:auth==='denied'?<section><p>Cette page est réservée au compte autorisé. Connecte-toi avec <strong>andyizyfleur</strong>.</p><Link className="load-link" href="/compte">Ouvrir mon compte</Link></section>:<>
  <section><p className="load-warning"><strong>Attention :</strong> ce test utilise les vrais serveurs et peut ralentir les joueurs ou augmenter la consommation Vercel/Neon. Les données des parties simulées restent en base.</p><p>Garde cette page ouverte pendant le test. Les joueurs sont simulés par ton téléphone, pas par 1 000 navigateurs indépendants.</p>
- <label>Jeu à tester<select value={game} disabled={running} onChange={e=>setGame(e.target.value as GameSelection)}><option value="sky">Avion (SkyJet)</option><option value="chicken">Pilot Chicken</option><option value="both">Les deux jeux</option></select></label>
+ <label>Jeu à tester<select value={game} disabled={running} onChange={e=>{const value=e.target.value as GameSelection;setGame(value);if(value!=='sky')setSingleRound(false);}}><option value="sky">Avion (SkyJet)</option><option value="chicken">Pilot Chicken</option><option value="both">Les deux jeux</option></select></label>
+ {game==='sky'&&<label className="load-check"><input type="checkbox" checked={singleRound} disabled={running} onChange={e=>setSingleRound(e.target.checked)}/>Cibler une seule prochaine manche réelle</label>}
+ {singleRound&&game==='sky'&&<p className="load-warning">Les joueurs sont préparés avant de viser la même prochaine manche : une mise maximum par joueur. Le test s’arrête après cette manche, en cas d’erreurs ou après 5 minutes. La vague peut ralentir les vrais joueurs. Le nombre maximal choisi est lancé d’un seul coup ; le palier de départ et la durée ne s’appliquent pas. Un délai dépassé ne prouve pas que la mise a échoué côté serveur.</p>}
  <p>Le nombre choisi est le total des joueurs simulés. Pour les deux jeux, ils sont répartis entre SkyJet et Chicken.</p>
  <label>Nombre maximal de joueurs<select value={max} disabled={running} onChange={e=>{const n=Number(e.target.value);setMax(n);if(startAt>n)setStartAt(n);}}>{steps.map(n=><option key={n} value={n}>{n} joueurs</option>)}</select></label>
- <label>Commencer au palier<select value={startAt} disabled={running} onChange={e=>setStartAt(Number(e.target.value))}>{steps.filter(n=>n<=max).map(n=><option key={n} value={n}>{n} joueurs</option>)}</select></label>
- {startAt>10&&<p className="load-warning">Départ direct à {startAt} : une nouvelle série crée {startAt} sessions et peut provoquer un pic de charge. Les anciens résultats ne sont pas remesurés ; les anciennes sessions sont arrêtées.</p>}
+ {!singleRound&&<label>Commencer au palier<select value={startAt} disabled={running} onChange={e=>setStartAt(Number(e.target.value))}>{steps.filter(n=>n<=max).map(n=><option key={n} value={n}>{n} joueurs</option>)}</select></label>}
+ {!singleRound&&startAt>10&&<p className="load-warning">Départ direct à {startAt} : une nouvelle série crée {startAt} sessions et peut provoquer un pic de charge. Les anciens résultats ne sont pas remesurés ; les anciennes sessions sont arrêtées.</p>}
  {database&&<p>Base : {database.kind==='neon_pooler'?'Neon avec mutualisation':database.kind==='neon_direct'?'Neon en connexion directe':'type de connexion non identifié'} · jusqu’à {database.max} connexions par instance serveur.</p>}
- <label>Durée par palier<select value={seconds} disabled={running} onChange={e=>setSeconds(Number(e.target.value))}><option value={30}>30 secondes</option><option value={60}>1 minute</option><option value={120}>2 minutes</option></select></label>
+ {!singleRound&&<label>Durée par palier<select value={seconds} disabled={running} onChange={e=>setSeconds(Number(e.target.value))}><option value={30}>30 secondes</option><option value={60}>1 minute</option><option value={120}>2 minutes</option></select></label>}
  <label className="load-check"><input type="checkbox" checked={confirmed} disabled={running} onChange={e=>setConfirmed(e.target.checked)}/>Je comprends les risques et je veux lancer le test sur le site.</label>
- {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>Lancer progressivement</button>}
+ {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>{singleRound?'Lancer sur une manche':'Lancer progressivement'}</button>}
  {activeRun&&<button className="load-secondary" onClick={()=>void reset()}>Arrêter l’ancien test</button>}
  <p role="status" className="load-status">{live||message}</p></section>
  {results.length>0&&<section><h2>Résultats</h2>{stopPosition&&<p><strong>{stopPosition}</strong></p>}{results.map((r,i)=><article className="load-result" key={i}><h3>Série {r.series} · {r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`} {r.complete?'':'· interrompu'}</h3>{r.detail&&<p>{r.detail}</p>}<p>{siteSummary(r.site,r.baseline)}</p>{Object.keys(r.site.codes).length>0&&<small>Accueil : {Object.entries(r.site.codes).map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}
