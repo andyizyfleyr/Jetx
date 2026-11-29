@@ -25,9 +25,8 @@ async function transaction<T>(pool: Pool, mode: 'exclusive' | 'player', execute:
     if(typeof marker==='boolean')timing.poolFresh=marker;
   }
   try {
-    await client.query('BEGIN');
-    await client.query("SET LOCAL lock_timeout = '5s'");
-    await client.query("SET LOCAL statement_timeout = '10s'");
+    // One network round trip, preserving transaction-local timeout settings.
+    await client.query("BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '10s'");
     // KEY SHARE transactions can overlap each other, but still conflict with
     // the legacy FOR UPDATE used by old deployments and migrations.
     // Never upgrade this lock inside a player transaction (deadlock risk).

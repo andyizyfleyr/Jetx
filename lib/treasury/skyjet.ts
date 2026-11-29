@@ -85,12 +85,17 @@ async function settleDue(tx:PoolClient,now:number,playerId:string){
  if(Number(counts.wagers)!==settlements.length || Number(counts.bets)!==settlements.length || Number(counts.events)!==settlements.length || Number(counts.wallets)!==players)throw new TreasuryError('INVALID_SETTLEMENT');
 }
 async function snapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound){
- const wallet=await tx.query<{balance:string}>('SELECT balance FROM demo_shared_wallets WHERE player_id=$1',[playerId]);
- const bets=(await openBets(tx,playerId)).map(b=>({slot:b.slot,amount:Number(b.stake)/100,roundId:Number(b.round_id),status:now<b.flight_start?'queued':'active',capPayout:Number(b.cap_payout)>0?Number(b.cap_payout)/100:null}));
- const used=round && now>=round.flightStart && now<round.crashAt ? await tx.query<{slot:number}>("SELECT DISTINCT slot FROM demo_skyjet_bets WHERE player_id=$1 AND round_id=$2 AND status<>'cancelled'",[playerId,round.id]) : {rows:[]};
- const settled=round ? await tx.query<{slot:number;payout:string;stake:string}>(`SELECT DISTINCT ON (b.slot) b.slot,w.payout,w.stake FROM demo_skyjet_bets b JOIN demo_wagers w ON w.bet_id=b.bet_id WHERE b.player_id=$1 AND b.round_id=$2 AND b.status='settled' AND w.payout IS NOT NULL ORDER BY b.slot,b.created_at DESC`,[playerId,round.id]) : {rows:[]};
- const results=settled.rows.map(r=>({slot:r.slot,roundId:round!.id,type:Number(r.payout)>0?'won':'lost',amount:Number(Number(r.payout)>0?r.payout:r.stake)/100}));
- return {balance:Number(wallet.rows[0].balance)/100,bets,usedRoundId:round?.id??null,usedSlots:used.rows.map(r=>r.slot),results};
+ // All four independent reads use one snapshot and one database round trip.
+ const result=await tx.query<{balance:string;bets:Bet[];used:{slot:number}[];settled:{slot:number;payout:string;stake:string}[]}>(`SELECT sw.balance::text AS balance,
+  COALESCE((SELECT json_agg(json_build_object('slot',b.slot,'stake',w.stake::text,'round_id',b.round_id::text,'flight_start',b.flight_start,'cap_payout',b.cap_payout::text) ORDER BY b.created_at)
+    FROM demo_skyjet_bets b JOIN demo_wagers w ON w.bet_id=b.bet_id WHERE b.player_id=$1 AND b.status='open'),'[]'::json) AS bets,
+  COALESCE((SELECT json_agg(row_to_json(u)) FROM (SELECT DISTINCT slot FROM demo_skyjet_bets WHERE player_id=$1 AND round_id=$2 AND status<>'cancelled' AND $3::boolean) u),'[]'::json) AS used,
+  COALESCE((SELECT json_agg(row_to_json(s)) FROM (SELECT DISTINCT ON (b.slot) b.slot,w.payout::text AS payout,w.stake::text AS stake FROM demo_skyjet_bets b JOIN demo_wagers w ON w.bet_id=b.bet_id WHERE b.player_id=$1 AND b.round_id=$2 AND b.status='settled' AND w.payout IS NOT NULL ORDER BY b.slot,b.created_at DESC) s),'[]'::json) AS settled
+  FROM demo_shared_wallets sw WHERE sw.player_id=$1`,[playerId,round?.id??null,!!round&&now>=round.flightStart&&now<round.crashAt]);
+ const row=result.rows[0];
+ const bets=row.bets.map(b=>({slot:b.slot,amount:Number(b.stake)/100,roundId:Number(b.round_id),status:now<b.flight_start?'queued':'active',capPayout:Number(b.cap_payout)>0?Number(b.cap_payout)/100:null}));
+ const results=row.settled.map(r=>({slot:r.slot,roundId:round!.id,type:Number(r.payout)>0?'won':'lost',amount:Number(Number(r.payout)>0?r.payout:r.stake)/100}));
+ return {balance:Number(row.balance)/100,bets,usedRoundId:round?.id??null,usedSlots:row.used.map(r=>r.slot),results};
 }
 export async function skySnapshot(tx:PoolClient,playerId:string,now:number,round?:SharedRound){await createDemoWallet(tx,playerId,'skyjet',randomUUID());await settleDue(tx,now,playerId);return snapshot(tx,playerId,now,round);}
 export async function skyAction(tx:PoolClient,playerId:string,actionId:string,action:Action,round:SharedRound,now:number,next?:SharedRound){
