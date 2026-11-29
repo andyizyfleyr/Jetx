@@ -8,20 +8,20 @@ type Wager = { player_id: string; game: GameName; stake: string; funded_stake: s
 // All functions require a treasury transaction: either the exclusive lock, or
 // the player-scoped lock from withPlayerTreasuryTransaction. They are internal: server game engines must validate
 // player identity, stake limits, free-bet entitlement and every outcome.
-export async function createDemoWallet(tx: PoolClient, playerId: string, game: GameName, operationId: string) {
+export async function createDemoWallet(tx: PoolClient, playerId: string, game: GameName, operationId: string, initialBalance:bigint=BigInt(3000000)) {
   // Initialize legacy and shared rows in one round trip. The event is emitted
   // only for the transaction that actually created the shared wallet.
   const result=await tx.query<{created:boolean}>(`WITH legacy AS (
     INSERT INTO demo_wallets(player_id,game,balance) VALUES($1,$2,0)
     ON CONFLICT(player_id,game) DO NOTHING RETURNING player_id
   ), shared AS (
-    INSERT INTO demo_shared_wallets(player_id,balance) VALUES($1,3000000)
+    INSERT INTO demo_shared_wallets(player_id,balance) VALUES($1,$4::bigint)
     ON CONFLICT(player_id) DO NOTHING RETURNING balance
   ), event AS (
     INSERT INTO demo_wallet_events(operation_id,player_id,game,kind,amount,balance_after)
-    SELECT $3,$1,$2,'initial',3000000,3000000 FROM shared CROSS JOIN (SELECT count(*) FROM legacy) AS initialized
+    SELECT $3,$1,$2,'initial',$4::bigint,balance FROM shared CROSS JOIN (SELECT count(*) FROM legacy) AS initialized
     RETURNING operation_id
-  ) SELECT EXISTS(SELECT 1 FROM shared) AS created, (SELECT count(*) FROM event) AS events`,[playerId,game,operationId]);
+  ) SELECT EXISTS(SELECT 1 FROM shared) AS created, (SELECT count(*) FROM event) AS events`,[playerId,game,operationId,initialBalance.toString()]);
   return result.rows[0].created;
 }
 

@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { databasePool } from '@/lib/dbPool';
 import { ensureDemoSchema } from '@/lib/treasury/schema';
 import { withTreasuryTransaction } from '@/lib/treasury/transactions';
+import { createDemoWallet } from '@/lib/treasury/wallet';
 
 const scrypt = promisify(scryptCallback);
 const cookieName = 'chicken_session';
@@ -51,6 +52,8 @@ export async function POST(req:NextRequest){
     const player=prior?.rows[0]?.player_id ?? randomUUID();
     const added=await tx.query('INSERT INTO demo_accounts(player_id,username,password_salt,password_hash) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING player_id',[player,username,salt,hash]);
     if(!added.rowCount)return 'taken';
+    // Existing guest wallets are retained; a genuinely new wallet starts at 100,000 F.
+    await createDemoWallet(tx,player,'skyjet',randomUUID(),BigInt(10000000));
     if(current)await tx.query('DELETE FROM demo_sessions WHERE token_hash=$1',[digest(current)]);
     await tx.query('INSERT INTO demo_sessions(token_hash,player_id) VALUES($1,$2)',[digest(token),player]);return 'ok';
    });
