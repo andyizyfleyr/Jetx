@@ -40,3 +40,20 @@ test('shared schedule locks overlap but still exclude a mode change',{skip:!url,
   assert.equal((await c.query('SELECT pg_try_advisory_xact_lock($1) AS ok',[194851277])).rows[0].ok,true);await c.query('COMMIT');
  }finally{for(const client of [a,b,c]){try{await client.query('ROLLBACK');}catch{}client.release();}await pool.end();}
 });
+
+test('optimized schedule read holds the shared lock even with no events',{skip:!url,timeout:10000},async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'schedule-lock-'));
+ const transpile=(name)=>ts.transpile(fs.readFileSync(path.join(root,'lib',`${name}.ts`),'utf8').replace("import 'server-only';",''),{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020});
+ fs.writeFileSync(path.join(dir,'sharedRounds.cjs'),transpile('sharedRounds'));
+ let source=transpile('modeStore').replace('require("./sharedRounds")','require("./sharedRounds.cjs")').replace('require("./dbPool")','require("./dbPool.cjs")');
+ fs.writeFileSync(path.join(dir,'modeStore.cjs'),source);fs.writeFileSync(path.join(dir,'dbPool.cjs'),'exports.databasePool=()=>null;');
+ const {readScheduleLocked}=require(path.join(dir,'modeStore.cjs'));
+ const schema='schedule_'+randomBytes(8).toString('hex'),admin=new Pool({connectionString:url});let pool,a,b;
+ try{
+  await admin.query(`CREATE SCHEMA ${schema}`);pool=new Pool({connectionString:url,options:`-c search_path=${schema}`});await pool.query('CREATE TABLE skyjet_mode_events(effective_id bigint PRIMARY KEY,start_ms double precision NOT NULL,mode text NOT NULL,crash_override double precision)');
+  a=await pool.connect();b=await pool.connect();await a.query('BEGIN');await b.query('BEGIN');
+  const snapshot=await readScheduleLocked(a);assert.ok(snapshot.rounds.length>0);
+  assert.equal((await b.query('SELECT pg_try_advisory_xact_lock($1) AS ok',[194851277])).rows[0].ok,false,'mode change must wait for empty schedule read');
+  await a.query('COMMIT');assert.equal((await b.query('SELECT pg_try_advisory_xact_lock($1) AS ok',[194851277])).rows[0].ok,true);await b.query('COMMIT');
+ }finally{if(a){await a.query('ROLLBACK');a.release();}if(b){await b.query('ROLLBACK');b.release();}if(pool)await pool.end();await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await admin.end();fs.rmSync(dir,{recursive:true,force:true});}
+});

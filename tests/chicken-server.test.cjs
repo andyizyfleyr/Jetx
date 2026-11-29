@@ -24,7 +24,7 @@ test('chicken server applies, retries and restores an action atomically', async 
   const db=new PGlite();
   try {
     for(const migration of ['001_fictitious_treasury.sql','002_fictitious_wallet.sql','003_fictitious_chicken.sql','005_shared_wallet.sql','007_remove_house_bank.sql','010_chicken_global_mode.sql']) await db.exec(fs.readFileSync(path.join(root,'db/migrations',migration),'utf8'));
-    const pool={connect:async()=>({query:async(q,p)=>{const r=await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})};
+    const pool={connect:async()=>({query:async(q,p)=>{const r=!p&&q.includes(';')?(await db.exec(q)).at(-1):await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})};
     const tx=fn=>withTreasuryTransaction(pool,fn), player=id(1), action={kind:'start',amount:500,difficulty:'Easy',free:false};
     const first=await tx(t=>chickenAction(t,player,id(2),action));
     assert.equal(first.balance,29500); assert.equal(first.phase,'playing');
@@ -44,7 +44,7 @@ test('migration preserves both balances and both games debit the same wallet', a
     await db.query("INSERT INTO demo_wallets(player_id,game,balance) VALUES ($1,'skyjet',100000),($1,'pilot-chicken',200000)",[player]);
     await db.exec(fs.readFileSync(path.join(root,'db/migrations/005_shared_wallet.sql'),'utf8'));
     await db.exec(fs.readFileSync(path.join(root,'db/migrations/007_remove_house_bank.sql'),'utf8'));
-    const pool={connect:async()=>({query:async(q,p)=>{const r=await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})};
+    const pool={connect:async()=>({query:async(q,p)=>{const r=!p&&q.includes(';')?(await db.exec(q)).at(-1):await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})};
     const tx=fn=>withTreasuryTransaction(pool,fn);
     assert.equal((await tx(t=>chickenSnapshot(t,player))).balance,3000);
     await tx(async t=>{await createDemoWallet(t,player,'skyjet',id(11));await openWager(t,{playerId:player,game:'skyjet',betId:id(12),operationId:id(13),stake:50000n,fundedStake:50000n});});
@@ -59,7 +59,7 @@ test('chicken can cross and pay even with zero legacy house capital', async () =
   try {
     for(const m of ['001_fictitious_treasury.sql','002_fictitious_wallet.sql','003_fictitious_chicken.sql','005_shared_wallet.sql','007_remove_house_bank.sql','010_chicken_global_mode.sql'])await db.exec(fs.readFileSync(path.join(root,'db/migrations',m),'utf8'));
     await db.query('UPDATE demo_treasury SET equity=0');
-    const pool={connect:async()=>({query:async(q,p)=>{const r=await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})};
+    const pool={connect:async()=>({query:async(q,p)=>{const r=!p&&q.includes(';')?(await db.exec(q)).at(-1):await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})};
     const tx=fn=>withTreasuryTransaction(pool,fn),player=id(31);
     await tx(t=>chickenAction(t,player,id(32),{kind:'start',amount:10000,difficulty:'Hard',free:false}));
     crypto.randomInt=()=>999999;
@@ -71,7 +71,7 @@ test('new games use Hard risks and Easy multipliers regardless of requested mode
   const db=new PGlite(),crypto=require('node:crypto'),oldRandom=crypto.randomInt;
   try{
     for(const m of ['001_fictitious_treasury.sql','002_fictitious_wallet.sql','003_fictitious_chicken.sql','005_shared_wallet.sql','007_remove_house_bank.sql','010_chicken_global_mode.sql'])await db.exec(fs.readFileSync(path.join(root,'db/migrations',m),'utf8'));
-    const pool={connect:async()=>({query:async(q,p)=>{const r=await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})},tx=fn=>withTreasuryTransaction(pool,fn),player=id(51);
+    const pool={connect:async()=>({query:async(q,p)=>{const r=!p&&q.includes(';')?(await db.exec(q)).at(-1):await db.query(q,p);return {...r,rowCount:r.rows.length||r.affectedRows||0}},release(){}})},tx=fn=>withTreasuryTransaction(pool,fn),player=id(51);
     const start={kind:'start',amount:500,difficulty:'Easy',free:false};let state=await tx(t=>chickenAction(t,player,id(52),start));
     assert.equal(state.difficulty,'Hard');assert.equal(state.oddsDifficulty,'Easy');
     crypto.randomInt=()=>999999;state=await tx(t=>chickenAction(t,player,id(53),{kind:'next'}));assert.equal(state.multiplier,1.09);assert.equal(state.step,1);
