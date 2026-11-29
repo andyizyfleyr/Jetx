@@ -6,12 +6,24 @@ export class TreasuryError extends Error {
 }
 
 export type DiagnosticPhase = 'REQUEST'|'SCHEDULE_INIT'|'SCHEMA_INIT'|'POOL'|'BEGIN'|'TREASURY_LOCK'|'IDENTIFY'|'PLAYER_LOCK'|'SCHEDULE'|'SNAPSHOT'|'ACTION'|'ACTION_PRIOR'|'WALLET_INIT'|'SETTLEMENT_CLAIM'|'SETTLEMENT_LOCK'|'SETTLEMENT_APPLY'|'SNAPSHOT_READ'|'ACTION_SAVE'|'COMMIT'|'LOAD_CONTROL';
-export type TransactionTiming = { phase?:DiagnosticPhase; rollbackFailed?:boolean; started?: number; acquireMs?: number; poolMs?: number; rowMs?: number; playerMs?: number; scheduleMs?: number; poolFresh?: boolean; poolFailure?: 'POOL_QUEUE_TIMEOUT'|'POOL_CONNECT_TIMEOUT'|'POOL_CONNECT_ERROR' };
+export type TransactionTiming = { phase?:DiagnosticPhase; phaseSince?:number; phaseMs?:Partial<Record<DiagnosticPhase,number>>; holdMs?:number; rollbackFailed?:boolean; started?: number; acquireMs?: number; poolMs?: number; rowMs?: number; playerMs?: number; scheduleMs?: number; poolFresh?: boolean; poolFailure?: 'POOL_QUEUE_TIMEOUT'|'POOL_CONNECT_TIMEOUT'|'POOL_CONNECT_ERROR' };
+
+/** Close the previous span before switching; durations include network and JS. */
+export function markPhase(timing:TransactionTiming|undefined,phase:DiagnosticPhase){
+ if(!timing)return;
+ const now=performance.now();
+ if(timing.phase&&timing.phaseSince!==undefined){timing.phaseMs??={};timing.phaseMs[timing.phase]=(timing.phaseMs[timing.phase]??0)+(now-timing.phaseSince);}
+ timing.phase=phase;timing.phaseSince=now;
+}
+export function finishPhase(timing:TransactionTiming|undefined){
+ if(!timing||!timing.phase||timing.phaseSince===undefined)return;
+ timing.phaseMs??={};timing.phaseMs[timing.phase]=(timing.phaseMs[timing.phase]??0)+(performance.now()-timing.phaseSince);timing.phaseSince=undefined;
+}
 
 async function transaction<T>(pool: Pool, mode: 'exclusive' | 'player', execute: (tx: PoolClient) => Promise<T>, timing?: TransactionTiming): Promise<T> {
   if (timing) timing.started = performance.now();
   let client:PoolClient;
-  if(timing)timing.phase='POOL';
+  markPhase(timing,'POOL');
   try { client=await pool.connect(); }
   catch(error) {
     if(timing){
@@ -26,15 +38,15 @@ async function transaction<T>(pool: Pool, mode: 'exclusive' | 'player', execute:
     const marker=(client as unknown as {[key:symbol]:boolean|undefined})[Symbol.for('jetx.pool.checkout')];
     if(typeof marker==='boolean')timing.poolFresh=marker;
   }
-  let released=false;
+  const holdingSince=performance.now();let released=false;
   try {
-    if(timing)timing.phase='BEGIN';
+    markPhase(timing,'BEGIN');
     // One network round trip, preserving transaction-local timeout settings.
     await client.query("BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '10s'");
     // KEY SHARE transactions can overlap each other, but still conflict with
     // the legacy FOR UPDATE used by old deployments and migrations.
     // Never upgrade this lock inside a player transaction (deadlock risk).
-    if(timing)timing.phase='TREASURY_LOCK';
+    markPhase(timing,'TREASURY_LOCK');
     const rowStart = performance.now();
     const locked = await client.query(mode === 'exclusive'
       ? 'SELECT id FROM demo_treasury WHERE id = 1 FOR UPDATE'
@@ -43,13 +55,13 @@ async function transaction<T>(pool: Pool, mode: 'exclusive' | 'player', execute:
     if (locked.rowCount !== 1) throw new TreasuryError('TREASURY_NOT_INITIALIZED');
     if (timing && mode === 'exclusive') timing.acquireMs = performance.now() - timing.started!;
     const result = await execute(client);
-    if(timing)timing.phase='COMMIT';
+    markPhase(timing,'COMMIT');
     await client.query('COMMIT');
     return result;
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { if(timing)timing.rollbackFailed=true; client.release(true); released=true; throw error; }
     throw error;
-  } finally { if(!released)client.release(); }
+  } finally { if(timing)timing.holdMs=performance.now()-holdingSince;finishPhase(timing);if(!released)client.release(); }
 }
 
 
@@ -64,10 +76,10 @@ export function withTreasuryTransaction<T>(pool: Pool, execute: (tx: PoolClient)
  */
 export function withPlayerTreasuryTransaction<T>(pool: Pool, identify: (tx: PoolClient) => Promise<string>, execute: (tx: PoolClient, playerId: string) => Promise<T>, timing?: TransactionTiming): Promise<T> {
   return transaction(pool, 'player', async tx => {
-    if(timing)timing.phase='IDENTIFY';
+    markPhase(timing,'IDENTIFY');
     const playerId = await identify(tx);
     // A hash collision can only serialize unrelated players, not mix their data.
-    if(timing)timing.phase='PLAYER_LOCK';
+    markPhase(timing,'PLAYER_LOCK');
     const playerStart = performance.now();
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 80283719))', [playerId]);
     if (timing) timing.playerMs = performance.now() - playerStart;
