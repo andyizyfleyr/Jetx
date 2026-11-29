@@ -28,7 +28,13 @@ async function withSchedule<T>(callback: (client: PoolClient, events: ModeEvent[
         ALTER TABLE skyjet_mode_events ADD CONSTRAINT skyjet_mode_events_mode_check_v2 CHECK (mode IN ('normal','gentil','plus_gentil','beaucoup_plus_gentil','mechant','pire','plus_pire','beaucoup_plus_pire'));
       END IF;
     END $$`);
-    await client.query('ALTER TABLE skyjet_mode_events ADD COLUMN IF NOT EXISTS crash_override double precision');
+    // Avoid an unnecessary ACCESS EXCLUSIVE table lock on every cold instance.
+    // The advisory lock above serializes the rare migration with mode writes.
+    await client.query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='skyjet_mode_events'::regclass AND attname='crash_override' AND NOT attisdropped) THEN
+        ALTER TABLE skyjet_mode_events ADD COLUMN crash_override double precision;
+      END IF;
+    END $$`);
     }
     const rows = await client.query<{ effective_id: string; start_ms: number; mode: GameMode; crash_override: number | null }>('SELECT effective_id, start_ms, mode, crash_override FROM skyjet_mode_events ORDER BY effective_id');
     const events = rows.rows.map(row => ({ effectiveId: Number(row.effective_id), start: Number(row.start_ms), mode: row.mode, crashOverride: row.crash_override == null ? null : Number(row.crash_override) }));
@@ -63,11 +69,13 @@ export async function ensureScheduleReady() {
 
 /** Shared read lock conflicts with mode changes and older exclusive readers. */
 export async function readScheduleLocked(client: PoolClient) {
-  // Force the shared lock before reading even when the event table is empty.
-  const rows = await client.query<{events:{effective_id:string;start_ms:number;mode:GameMode;crash_override:number|null}[]}>(`WITH held AS MATERIALIZED (SELECT pg_advisory_xact_lock_shared($1))
-   SELECT COALESCE(json_agg(json_build_object('effective_id',e.effective_id::text,'start_ms',e.start_ms,'mode',e.mode,'crash_override',e.crash_override) ORDER BY e.effective_id) FILTER (WHERE e.effective_id IS NOT NULL),'[]'::json) AS events
-   FROM held LEFT JOIN skyjet_mode_events e ON true`,[194851277]);
-  const events = rows.rows[0].events.map(row => ({ effectiveId:Number(row.effective_id), start:Number(row.start_ms), mode:row.mode, crashOverride:row.crash_override == null ? null : Number(row.crash_override) }));
+  // Keep these as separate statements: PostgreSQL locks referenced tables
+  // before executing a SELECT, including a MATERIALIZED advisory-lock CTE.
+  // The exclusive initializer takes the advisory lock before its table DDL;
+  // taking the relation lock first would invert that order and deadlock it.
+  await client.query('SELECT pg_advisory_xact_lock_shared($1)', [194851277]);
+  const rows = await client.query<{ effective_id: string; start_ms: number; mode: GameMode; crash_override: number | null }>('SELECT effective_id, start_ms, mode, crash_override FROM skyjet_mode_events ORDER BY effective_id');
+  const events = rows.rows.map(row => ({ effectiveId:Number(row.effective_id), start:Number(row.start_ms), mode:row.mode, crashOverride:row.crash_override == null ? null : Number(row.crash_override) }));
   const now=Date.now();
   return { now, rounds:getSharedSchedule(now, events) };
 }
