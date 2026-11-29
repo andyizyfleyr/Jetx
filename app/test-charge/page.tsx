@@ -1,22 +1,27 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import Link from 'next/link';
+import {emptySite,siteSummary,percentileMs,type SiteMetrics} from '@/lib/load-test/report';
 import './style.css';
 
-type Metrics={count:number;bad:number;conflict:number;times:number[];serverTimes:number[];acquireTimes:number[];poolTimes:number[];freshTimes:number[];reuseTimes:number[];rowTimes:number[];playerTimes:number[];scheduleTimes:number[];refs:string[];codes:Record<string,number>};
+type ActionCounts={count:number;accepted:number;refused:number;failed:number;times:number[]};
+type Actions=ActionCounts&{kinds:Record<string,ActionCounts>};
+type Metrics={actions:Actions;count:number;bad:number;conflict:number;times:number[];serverTimes:number[];acquireTimes:number[];poolTimes:number[];freshTimes:number[];reuseTimes:number[];rowTimes:number[];playerTimes:number[];scheduleTimes:number[];refs:string[];codes:Record<string,number>};
 type GameSelection='sky'|'chicken'|'both';
-type Stage={players:number;created?:number;phase:'palier'|'préparation';complete:boolean;game:GameSelection;sky:Metrics;chicken:Metrics;detail?:string};
+type Stage={players:number;created?:number;phase:'palier'|'préparation';complete:boolean;game:GameSelection;sky:Metrics;chicken:Metrics;site:SiteMetrics;baseline:number[];detail?:string};
 type Player={token:string;game:'sky'|'chicken'};
 type Data={error?:string;diagnostic?:string;reference?:string;serverTime?:number;rounds?:{id:number;start:number;end:number;flightStart:number;crashAt:number}[];bets?:unknown[];balance?:number;usedRoundId?:number;usedSlots?:number[];phase?:string;step?:number};
 const delay=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
-const empty=():Metrics=>({count:0,bad:0,conflict:0,times:[],serverTimes:[],acquireTimes:[],poolTimes:[],freshTimes:[],reuseTimes:[],rowTimes:[],playerTimes:[],scheduleTimes:[],refs:[],codes:{}});
-function percentile(times:number[]){if(!times.length)return '—';const a=[...times].sort((x,y)=>x-y);return `${Math.round(a[Math.floor((a.length-1)*.95)])} ms`;}
+const empty=():Metrics=>({actions:{count:0,accepted:0,refused:0,failed:0,times:[],kinds:{}},count:0,bad:0,conflict:0,times:[],serverTimes:[],acquireTimes:[],poolTimes:[],freshTimes:[],reuseTimes:[],rowTimes:[],playerTimes:[],scheduleTimes:[],refs:[],codes:{}});
+function percentile(times:number[]){const ms=percentileMs(times);return ms===undefined?'—':`${Math.round(ms)} ms`;}
 const p95=(m:Metrics)=>percentile(m.times);
+const actionNames:Record<string,string>={place:'Miser',start:'Démarrer',next:'Traverser',cash:'Encaisser',autre:'Autre'};
+function actionsDetail(actions:Actions){return Object.entries(actions.kinds).map(([kind,a])=>`${actionNames[kind]||kind} : ${a.accepted}/${a.count} acceptées, ${a.refused} refusées, ${a.failed} erreurs, p95 ${percentile(a.times)}`).join(' · ');}
 const steps=[10,25,50,100,250,500,1000];
 export default function LoadTestPage(){
  const [auth,setAuth]=useState<'loading'|'allowed'|'denied'|'error'>('loading');
  const [game,setGame]=useState<GameSelection>('both');
- const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false),[stopReason,setStopReason]=useState('');
+ const [max,setMax]=useState(100),[seconds,setSeconds]=useState(30),[confirmed,setConfirmed]=useState(false),[running,setRunning]=useState(false),[message,setMessage]=useState(''),[live,setLive]=useState(''),[results,setResults]=useState<Stage[]>([]),[activeRun,setActiveRun]=useState(false),[stopReason,setStopReason]=useState(''),[stopPosition,setStopPosition]=useState('');
  const stopRef=useRef(false),runRef=useRef<string|null>(null),abortRef=useRef<AbortController|null>(null);
  useEffect(()=>{let alive=true;fetch('/api/load-test',{cache:'no-store'}).then(r=>{if(alive)setAuth(r.ok?'allowed':r.status===401?'denied':'error');}).catch(()=>{if(alive)setAuth('error');});return()=>{alive=false;stopRef.current=true;abortRef.current?.abort();if(runRef.current)navigator.sendBeacon('/api/load-test',new Blob([JSON.stringify({kind:'stop',runId:runRef.current})],{type:'application/json'}));};},[]);
  async function control(body:Record<string,unknown>){
@@ -27,22 +32,39 @@ export default function LoadTestPage(){
  }
  async function reset(){try{await control({kind:'reset'});setActiveRun(false);setMessage('Ancien test arrêté. Tu peux en lancer un nouveau.');}catch{setMessage('Impossible d’arrêter l’ancien test.');}}
  async function run(){
-  if(running||!confirmed)return;setRunning(true);setMessage('');setStopReason('');setResults([]);setActiveRun(false);stopRef.current=false;
+  if(running||!confirmed)return;setRunning(true);setMessage('');setStopReason('');setStopPosition('');setResults([]);setActiveRun(false);stopRef.current=false;
   const abort=new AbortController();abortRef.current=abort;let id:string|null=null,reason='',current:Stage|null=null;
-  const players:Player[]=[],workers:Promise<void>[]=[],completed:Stage[]=[],recent:boolean[]=[];
+  const players:Player[]=[],workers:Promise<void>[]=[],completed:Stage[]=[],recent:boolean[]=[],baseline:number[]=[];
   const halt=(why:string)=>{if(!stopRef.current){reason=why;stopRef.current=true;abort.abort();}};
   async function request(player:Player,body?:Record<string,unknown>){
    const start=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort();let timedOut=false;const timeout=window.setTimeout(()=>{timedOut=true;ctrl.abort();},12000);
    abort.signal.addEventListener('abort',onAbort,{once:true});if(abort.signal.aborted)ctrl.abort();
-   let status=0,data:Data={},serverTime:number|undefined,acquireTime:number|undefined;const parts:Record<string,number>={};
-   try{const response=await fetch(player.game==='sky'?'/api/skyjet':'/api/pilot-chicken',{method:body?'POST':'GET',headers:{'x-load-player':player.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ctrl.signal,referrerPolicy:'same-origin',cache:'no-store'});status=response.status;const timing=response.headers.get('server-timing')||'';const app=timing.match(/(?:^|,)\s*app;dur=([\d.]+)/),acquisition=timing.match(/(?:^|,)\s*acquisition;dur=([\d.]+)/);if(app)serverTime=Number(app[1]);if(acquisition)acquireTime=Number(acquisition[1]);for(const name of ['pool','nouvelle','reutilisee','commun','joueur','calendrier']){const m=timing.match(new RegExp(`(?:^|,)\\s*${name};dur=([\\d.]+)`));if(m)parts[name]=Number(m[1]);}data=await response.json();}catch{}finally{clearTimeout(timeout);abort.signal.removeEventListener('abort',onAbort);}
+   let status=0,invalidResponse=false,data:Data={},serverTime:number|undefined,acquireTime:number|undefined;const parts:Record<string,number>={};
+   try{const response=await fetch(player.game==='sky'?'/api/skyjet':'/api/pilot-chicken',{method:body?'POST':'GET',headers:{'x-load-player':player.token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:ctrl.signal,referrerPolicy:'same-origin',cache:'no-store'});status=response.status;const timing=response.headers.get('server-timing')||'';const app=timing.match(/(?:^|,)\s*app;dur=([\d.]+)/),acquisition=timing.match(/(?:^|,)\s*acquisition;dur=([\d.]+)/);if(app)serverTime=Number(app[1]);if(acquisition)acquireTime=Number(acquisition[1]);for(const name of ['pool','nouvelle','reutilisee','commun','joueur','calendrier']){const m=timing.match(new RegExp(`(?:^|,)\\s*${name};dur=([\\d.]+)`));if(m)parts[name]=Number(m[1]);}data=await response.json();}catch{if(status>=200&&status<300){status=0;invalidResponse=true;}}finally{clearTimeout(timeout);abort.signal.removeEventListener('abort',onAbort);}
    if(!stopRef.current){
-    const bad=status===0||status===429||status>=500||(status>=400&&status!==409),code=status?`${status}${status!==200&&typeof data.diagnostic==='string'&&/^[A-Z0-9_]{1,96}$/.test(data.diagnostic)?` ${data.diagnostic}`:typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?` ${data.error}`:''}`:timedOut?'délai dépassé (12 s)':'réseau';
-    if(current){const metric=player.game==='sky'?current.sky:current.chicken;metric.count++;if(bad)metric.bad++;if(status===409)metric.conflict++;metric.times.push(performance.now()-start);if(serverTime!==undefined)metric.serverTimes.push(serverTime);if(acquireTime!==undefined)metric.acquireTimes.push(acquireTime);if(parts.pool!==undefined)metric.poolTimes.push(parts.pool);if(parts.nouvelle!==undefined)metric.freshTimes.push(parts.nouvelle);if(parts.reutilisee!==undefined)metric.reuseTimes.push(parts.reutilisee);if(parts.commun!==undefined)metric.rowTimes.push(parts.commun);if(parts.joueur!==undefined)metric.playerTimes.push(parts.joueur);if(parts.calendrier!==undefined)metric.scheduleTimes.push(parts.calendrier);if(status>=500&&typeof data.reference==='string'&&/^[a-f0-9-]{36}$/.test(data.reference)&&metric.refs.length<3)metric.refs.push(data.reference);metric.codes[code]=(metric.codes[code]||0)+1;}
+    const bad=status===0||status===429||status>=500||(status>=400&&status!==409),code=status?`${status}${status!==200&&typeof data.diagnostic==='string'&&/^[A-Z0-9_]{1,96}$/.test(data.diagnostic)?` ${data.diagnostic}`:typeof data.error==='string'&&/^[A-Z_]+$/.test(data.error)?` ${data.error}`:''}`:invalidResponse?'réponse invalide':timedOut?'délai dépassé (12 s)':'réseau';
+    if(current){const metric=player.game==='sky'?current.sky:current.chicken;if(body){const a=metric.actions,kind=typeof body.kind==='string'&&['place','next','cash','start'].includes(body.kind)?body.kind:'autre';const perKind=a.kinds[kind]??={count:0,accepted:0,refused:0,failed:0,times:[]};for(const entry of [a,perKind]){entry.count++;if(status>=200&&status<300)entry.accepted++;else if(status===409)entry.refused++;else entry.failed++;entry.times.push(performance.now()-start);}}metric.count++;if(bad)metric.bad++;if(status===409)metric.conflict++;metric.times.push(performance.now()-start);if(serverTime!==undefined)metric.serverTimes.push(serverTime);if(acquireTime!==undefined)metric.acquireTimes.push(acquireTime);if(parts.pool!==undefined)metric.poolTimes.push(parts.pool);if(parts.nouvelle!==undefined)metric.freshTimes.push(parts.nouvelle);if(parts.reutilisee!==undefined)metric.reuseTimes.push(parts.reutilisee);if(parts.commun!==undefined)metric.rowTimes.push(parts.commun);if(parts.joueur!==undefined)metric.playerTimes.push(parts.joueur);if(parts.calendrier!==undefined)metric.scheduleTimes.push(parts.calendrier);if(status>=500&&typeof data.reference==='string'&&/^[a-f0-9-]{36}$/.test(data.reference)&&metric.refs.length<3)metric.refs.push(data.reference);metric.codes[code]=(metric.codes[code]||0)+1;}
     recent.push(bad);if(recent.length>50)recent.shift();
     if(status===401)halt('Session expirée ou accès refusé.');else if(recent.length>=20&&recent.filter(Boolean).length/recent.length>=.10)halt('Arrêt automatique : trop d’erreurs ou délais dépassés.');
    }
    return {status,data};
+  }
+  // This is an anonymous HTML request, not a new account or a graphical test.
+  async function probe(){
+   const started=performance.now(),ctrl=new AbortController(),onAbort=()=>ctrl.abort();let timedOut=false;
+   const timer=window.setTimeout(()=>{timedOut=true;ctrl.abort();},8000);
+   abort.signal.addEventListener('abort',onAbort,{once:true});if(abort.signal.aborted)ctrl.abort();
+   let code='réseau',ok=false;
+   try{const response=await fetch('/',{credentials:'omit',cache:'no-store',signal:ctrl.signal});code=`HTTP ${response.status}`;const html=(response.headers.get('content-type')||'').toLowerCase().includes('text/html');await response.text();ok=response.ok&&html;if(response.ok&&!html)code='réponse non HTML';}
+   catch{if(timedOut)code='délai dépassé (8 s)';}finally{clearTimeout(timer);abort.signal.removeEventListener('abort',onAbort);}
+   return {ok,code,ms:performance.now()-started};
+  }
+  async function probeLoop(){
+   while(!stopRef.current){
+    const stage=current;
+    if(stage){const sample=await probe();if(!stopRef.current&&current===stage){if(sample.ok){stage.site.ok++;stage.site.times.push(sample.ms);}else{stage.site.failed++;stage.site.codes[sample.code]=(stage.site.codes[sample.code]||0)+1;}}}
+    await new Promise<void>(resolve=>{const finish=()=>{clearTimeout(timer);abort.signal.removeEventListener('abort',finish);resolve();};const timer=window.setTimeout(finish,stage?5000:200);abort.signal.addEventListener('abort',finish,{once:true});if(abort.signal.aborted)finish();});
+   }
   }
   async function worker(player:Player){
    await delay(Math.random()*1000);
@@ -63,8 +85,12 @@ export default function LoadTestPage(){
   try{
    const started=await control({kind:'start'});if(typeof started.runId!=='string')throw Error('réponse invalide');id=started.runId;runRef.current=id;
    if(stopRef.current)return;
+   setLive('Mesure initiale de la page d’accueil…');
+   for(let i=0;i<3&&!stopRef.current;i++){const sample=await probe();if(sample.ok)baseline.push(sample.ms);}
+   if(stopRef.current)return;
+   workers.push(probeLoop());
    for(const target of steps.filter(x=>x<=max)){
-    recent.length=0;current={players:target,created:players.length,phase:'préparation',complete:false,game,sky:empty(),chicken:empty()};
+    recent.length=0;current={players:target,created:players.length,phase:'préparation',complete:false,game,sky:empty(),chicken:empty(),site:emptySite(),baseline:[...baseline]};
     setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
     while(players.length<target&&!stopRef.current){
      const data=await control({kind:'add',runId:id,count:Math.min(25,target-players.length)});
@@ -74,7 +100,7 @@ export default function LoadTestPage(){
      current.created=players.length;setLive(`Préparation du palier ${target} : ${players.length}/${target} joueurs.`);
     }
     if(stopRef.current)break;
-    recent.length=0;current={players:target,phase:'palier',complete:false,game,sky:empty(),chicken:empty()};
+    recent.length=0;current={players:target,phase:'palier',complete:false,game,sky:empty(),chicken:empty(),site:emptySite(),baseline:[...baseline]};
     const until=Date.now()+seconds*1000;
     while(!stopRef.current&&Date.now()<until){setLive(`${target} joueurs simulés • ${Math.ceil((until-Date.now())/1000)} s restantes`);await delay(500);}
     current.complete=!stopRef.current;completed.push(current);setResults([...completed]);current=null;
@@ -85,14 +111,17 @@ export default function LoadTestPage(){
   finally{
    stopRef.current=true;abort.abort();await Promise.allSettled(workers);
    if(current){completed.push(current);setResults([...completed]);current=null;}
+   const last=completed.at(-1);const position=last?`${last.complete?'Dernier palier terminé':'Arrêt au palier'} : ${last.players} joueurs${last.phase==='préparation'?` (préparation, ${players.length} activés)`:` (${players.length} activés)`}.`:`Arrêt avant le premier palier : ${players.length} joueurs activés.`;
+   setStopPosition(position);
    if(id){try{await control({kind:'stop',runId:id});}catch{reason+=' Les sessions expireront automatiquement après 30 minutes.';}}
-   runRef.current=null;abortRef.current=null;setRunning(false);setLive('');setStopReason(reason||'Test arrêté.');setMessage(reason||'Test arrêté.');
+   runRef.current=null;abortRef.current=null;setRunning(false);setLive('');setStopReason(reason||'Test arrêté.');setMessage(`${reason||'Test arrêté.'} ${position}`);
   }
  }
  function stop(){stopRef.current=true;abortRef.current?.abort();setMessage('Arrêt en cours…');}
  async function share(){
-  const summary=(name:string,m:Metrics,calendar:boolean)=>`${name} ${m.count} requêtes, p95 ${p95(m)}, serveur p95 ${percentile(m.serverTimes)}, acquisition p95 ${percentile(m.acquireTimes)}, connexion ${percentile(m.poolTimes)}, nouvelles (${m.freshTimes.length}) ${percentile(m.freshTimes)}, réutilisées (${m.reuseTimes.length}) ${percentile(m.reuseTimes)}, verrou commun ${percentile(m.rowTimes)}, joueur ${percentile(m.playerTimes)}${calendar?`, calendrier ${percentile(m.scheduleTimes)}`:''}, erreurs ${m.bad}, refus ${m.conflict}${Object.entries(m.codes).filter(([c])=>c!=='200').map(([c,n])=>`, ${c} : ${n}`).join('')}${m.refs.length?`, références ${m.refs.join(' / ')}`:''}`;
-  const text=results.map(r=>`${r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`}${r.complete?'':' (interrompu)'}${r.detail?` — ${r.detail}`:''} : ${[r.game!=='chicken'?summary('SkyJet',r.sky,true):'',r.game!=='sky'?summary('Chicken',r.chicken,false):''].filter(Boolean).join(' ; ')}`).join('\n')+(stopReason?`\n${stopReason}`:'');
+  const actionSummary=(m:Metrics)=>m.actions.count?`actions simulées : ${m.actions.accepted}/${m.actions.count} acceptées, ${m.actions.refused} refusées, ${m.actions.failed} erreurs, p95 ${percentile(m.actions.times)} (${actionsDetail(m.actions)})`:'actions simulées : aucune réponse mesurée';
+  const summary=(name:string,m:Metrics,calendar:boolean)=>`${name} ${m.count} requêtes, p95 ${p95(m)}, serveur p95 ${percentile(m.serverTimes)}, acquisition p95 ${percentile(m.acquireTimes)}, connexion ${percentile(m.poolTimes)}, nouvelles (${m.freshTimes.length}) ${percentile(m.freshTimes)}, réutilisées (${m.reuseTimes.length}) ${percentile(m.reuseTimes)}, verrou commun ${percentile(m.rowTimes)}, joueur ${percentile(m.playerTimes)}${calendar?`, calendrier ${percentile(m.scheduleTimes)}`:''}, erreurs ${m.bad}, refus ${m.conflict}, ${actionSummary(m)}${Object.entries(m.codes).filter(([c])=>c!=='200').map(([c,n])=>`, ${c} : ${n}`).join('')}${m.refs.length?`, références ${m.refs.join(' / ')}`:''}`;
+  const text=results.map(r=>`${r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`}${r.complete?'':' (interrompu)'}${r.detail?` — ${r.detail}`:''} : ${[r.game!=='chicken'?summary('SkyJet',r.sky,true):'',r.game!=='sky'?summary('Chicken',r.chicken,false):''].filter(Boolean).join(' ; ')} ; ${siteSummary(r.site,r.baseline)}${Object.entries(r.site.codes).map(([c,n])=>`, ${c} : ${n}`).join('')}`).join('\n')+(stopPosition?`\n${stopPosition}`:'')+(stopReason?`\n${stopReason}`:'')+'\nAccueil sans session depuis ce téléphone uniquement ; création de compte, chargement complet, graphismes et boutons visuels non vérifiés. Les actions sont des appels serveur simulés.';
   try{await navigator.clipboard.writeText(text);setMessage('Résultats copiés. Tu peux les envoyer dans la conversation.');}catch{setMessage('Copie les résultats affichés ou fais une capture d’écran.');}
  }
  return <main className="load-page"><header><Link href="/">← Retour</Link><span>SKYJET · PILOT CHICKEN</span><h1>Test de charge</h1></header>
@@ -106,11 +135,11 @@ export default function LoadTestPage(){
  {running?<button className="load-stop" onClick={stop}>Arrêter le test</button>:<button className="load-start" disabled={!confirmed} onClick={()=>void run()}>Lancer progressivement</button>}
  {activeRun&&<button className="load-secondary" onClick={()=>void reset()}>Arrêter l’ancien test</button>}
  <p role="status" className="load-status">{live||message}</p></section>
- {results.length>0&&<section><h2>Résultats</h2>{results.map((r,i)=><article className="load-result" key={i}><h3>{r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`} {r.complete?'':'· interrompu'}</h3>{r.detail&&<p>{r.detail}</p>}
- {r.game!=='chicken'&&<><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.sky.serverTimes)} · accès base/verrous : {percentile(r.sky.acquireTimes)}</p><small>Connexion : {percentile(r.sky.poolTimes)} · nouvelles ({r.sky.freshTimes.length}) : {percentile(r.sky.freshTimes)} · réutilisées ({r.sky.reuseTimes.length}) : {percentile(r.sky.reuseTimes)} · verrou commun : {percentile(r.sky.rowTimes)} · joueur : {percentile(r.sky.playerTimes)} · calendrier : {percentile(r.sky.scheduleTimes)}</small>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
+ {results.length>0&&<section><h2>Résultats</h2>{stopPosition&&<p><strong>{stopPosition}</strong></p>}{results.map((r,i)=><article className="load-result" key={i}><h3>{r.phase==='préparation'?`Préparation ${r.players} joueurs (${r.created} activés)`:`${r.players} joueurs`} {r.complete?'':'· interrompu'}</h3>{r.detail&&<p>{r.detail}</p>}<p>{siteSummary(r.site,r.baseline)}</p>{Object.keys(r.site.codes).length>0&&<small>Accueil : {Object.entries(r.site.codes).map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}
+ {r.game!=='chicken'&&<><p>SkyJet : {r.sky.count} requêtes · 95 % sous {p95(r.sky)} · {r.sky.bad} erreurs · {r.sky.conflict} refus</p><p>Actions SkyJet : {r.sky.actions.count?`${r.sky.actions.accepted}/${r.sky.actions.count} acceptées · ${r.sky.actions.refused} refusées · ${r.sky.actions.failed} erreurs · p95 ${percentile(r.sky.actions.times)}`:'aucune réponse mesurée'}</p>{r.sky.actions.count>0&&<small>{actionsDetail(r.sky.actions)}</small>}<p>Serveur : 95 % sous {percentile(r.sky.serverTimes)} · accès base/verrous : {percentile(r.sky.acquireTimes)}</p><small>Connexion : {percentile(r.sky.poolTimes)} · nouvelles ({r.sky.freshTimes.length}) : {percentile(r.sky.freshTimes)} · réutilisées ({r.sky.reuseTimes.length}) : {percentile(r.sky.reuseTimes)} · verrou commun : {percentile(r.sky.rowTimes)} · joueur : {percentile(r.sky.playerTimes)} · calendrier : {percentile(r.sky.scheduleTimes)}</small>{Object.keys(r.sky.codes).some(c=>c!=='200')&&<small>SkyJet : {Object.entries(r.sky.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
  {r.sky.refs.length>0&&r.game!=='chicken'&&<small>Références SkyJet : {r.sky.refs.join(' · ')}</small>}
- {r.game!=='sky'&&<><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p><p>Serveur : 95 % sous {percentile(r.chicken.serverTimes)} · accès base/verrous : {percentile(r.chicken.acquireTimes)}</p><small>Connexion : {percentile(r.chicken.poolTimes)} · nouvelles ({r.chicken.freshTimes.length}) : {percentile(r.chicken.freshTimes)} · réutilisées ({r.chicken.reuseTimes.length}) : {percentile(r.chicken.reuseTimes)} · verrou commun : {percentile(r.chicken.rowTimes)} · joueur : {percentile(r.chicken.playerTimes)}</small>{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
+ {r.game!=='sky'&&<><p>Chicken : {r.chicken.count} requêtes · 95 % sous {p95(r.chicken)} · {r.chicken.bad} erreurs · {r.chicken.conflict} refus</p><p>Actions Chicken : {r.chicken.actions.count?`${r.chicken.actions.accepted}/${r.chicken.actions.count} acceptées · ${r.chicken.actions.refused} refusées · ${r.chicken.actions.failed} erreurs · p95 ${percentile(r.chicken.actions.times)}`:'aucune réponse mesurée'}</p>{r.chicken.actions.count>0&&<small>{actionsDetail(r.chicken.actions)}</small>}<p>Serveur : 95 % sous {percentile(r.chicken.serverTimes)} · accès base/verrous : {percentile(r.chicken.acquireTimes)}</p><small>Connexion : {percentile(r.chicken.poolTimes)} · nouvelles ({r.chicken.freshTimes.length}) : {percentile(r.chicken.freshTimes)} · réutilisées ({r.chicken.reuseTimes.length}) : {percentile(r.chicken.reuseTimes)} · verrou commun : {percentile(r.chicken.rowTimes)} · joueur : {percentile(r.chicken.playerTimes)}</small>{Object.keys(r.chicken.codes).some(c=>c!=='200')&&<small>Chicken : {Object.entries(r.chicken.codes).filter(([c])=>c!=='200').map(([c,n])=>`${c} : ${n}`).join(' · ')}</small>}</>}
  {r.chicken.refs.length>0&&r.game!=='sky'&&<small>Références Chicken : {r.chicken.refs.join(' · ')}</small>}
- </article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>Le délai total inclut la connexion du téléphone. Les détails sont des p95 séparés et comprennent aussi le temps des requêtes vers la base : ils ne s’additionnent pas. « Nouvelles » et « réutilisées » indiquent le temps total d’acquisition selon le type de connexion obtenue ; une attente dans la file peut être comprise dans les deux. « Calendrier » inclut sa lecture et son verrou. Le test ne vérifie pas directement les soldes ni la fluidité graphique.</p></section>}
+ </article>)}<button className="load-secondary" onClick={()=>void share()}>Copier les résultats</button><p>L’accueil est vérifié sans session depuis ce téléphone : cela ne garantit pas l’inscription ni l’accès partout. Un ralentissement est dit marqué si le p95 dépasse le double de la référence initiale d’au moins 500 ms. Les actions sont des appels serveur simulés : les boutons visuels, graphismes, création de compte et soldes ne sont pas vérifiés. Le délai total inclut la connexion du téléphone. Les détails sont des p95 séparés et comprennent aussi le temps des requêtes vers la base : ils ne s’additionnent pas. « Nouvelles » et « réutilisées » indiquent le temps total d’acquisition selon le type de connexion obtenue ; une attente dans la file peut être comprise dans les deux. « Calendrier » inclut sa lecture et son verrou. Le test ne vérifie pas directement les soldes ni la fluidité graphique.</p></section>}
  </>}</main>;
 }
