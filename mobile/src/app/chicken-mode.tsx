@@ -1,0 +1,14 @@
+import { useCallback, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { router, useFocusEffect } from 'expo-router';
+import { message, remote, RemoteError } from '../lib/remote';
+type Difficulty='Easy'|'Medium'|'Hard'|'Hardcore';
+const modes: {id:Difficulty;label:string;detail:string}[]=[{id:'Easy',label:'Facile',detail:'Risque le plus faible'},{id:'Medium',label:'Moyen',detail:'Risque intermédiaire'},{id:'Hard',label:'Difficile',detail:'Risque élevé'},{id:'Hardcore',label:'Hardcore',detail:'Risque le plus élevé'}];
+export default function ChickenMode(){
+ const [current,setCurrent]=useState<Difficulty|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState('');
+ useFocusEffect(useCallback(()=>{let live=true;void remote<{difficulty:Difficulty}>('/api/chicken-mode').then(x=>{if(live)setCurrent(x.difficulty);}).catch(e=>{if(live){setNote(message(e));if(e instanceof RemoteError&&e.code==='AUTH_REQUIRED')router.push('/compte');}});return()=>{live=false;};},[]));
+ async function select(difficulty:Difficulty){if(busy||!current||current===difficulty)return;setBusy(true);try{const data=await remote<{difficulty:Difficulty}>('/api/chicken-mode',{difficulty});setCurrent(data.difficulty);setNote('Mode activé pour les nouvelles parties.');}catch(e){setNote(message(e));}finally{setBusy(false);}}
+ return <SafeAreaView style={s.safe}><ScrollView contentContainerStyle={s.page}><Pressable onPress={()=>router.back()}><Text style={s.back}>← Retour au jeu</Text></Pressable><Text style={s.small}>PILOT CHICKEN</Text><Text style={s.title}>Mode de jeu</Text><Text style={s.text}>Ce choix est commun à tous les joueurs et s’applique aux nouvelles parties. Les parties déjà commencées gardent leur mode.</Text><Text style={s.odds}>Cotes Easy pour tous les modes</Text>{modes.map(m=><Pressable key={m.id} disabled={busy||!current} onPress={()=>void select(m.id)} style={[s.option,current===m.id&&s.selected]}><View><Text style={s.label}>{m.label}</Text><Text style={s.text}>{m.detail}</Text></View><Text style={s.label}>{current===m.id?'✓ Actif':'Activer'}</Text></Pressable>)}<Text style={s.text}>{busy?'Modification en cours…':note}</Text></ScrollView></SafeAreaView>;
+}
+const s=StyleSheet.create({safe:{flex:1,backgroundColor:'#14121d'},page:{padding:20,gap:15},back:{color:'#fff',fontSize:16},small:{color:'#e5b747',fontWeight:'900',marginTop:12},title:{color:'#fff',fontSize:28,fontWeight:'900'},text:{color:'#c5c1ce',lineHeight:21},odds:{color:'#f5d37b',padding:14,backgroundColor:'#38301c',borderRadius:12,fontWeight:'800'},option:{padding:18,borderRadius:14,borderWidth:1,borderColor:'#ffffff30',backgroundColor:'#24212d',flexDirection:'row',alignItems:'center',justifyContent:'space-between'},selected:{borderColor:'#f5c75b'},label:{color:'#fff',fontWeight:'800'}});

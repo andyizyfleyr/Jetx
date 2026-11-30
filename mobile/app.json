@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "SkyJet",
+    "slug": "skyjet-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "skyjet",
+    "icon": "./assets/skyjet-icon.png",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.skyjet.demo",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/skyjet-adaptive.png",
+        "backgroundColor": "#0b0914"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0b0914",
+          "image": "./assets/skyjet-icon.png",
+          "imageWidth": 220
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "recordAudioAndroid": false,
+          "microphonePermission": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      "expo-font"
+    ],
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    }
+  }
+}
